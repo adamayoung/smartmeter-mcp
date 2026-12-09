@@ -186,6 +186,41 @@ describe('Glowmarkt readings', () => {
   });
 });
 
+describe('Glowmarkt cost readings before data arrives', () => {
+  it("bounds cost by the energy resource's latest reading, as cost reports zeros", async () => {
+    const { fake, provider } = setup();
+    fake.state.missingFor[ELEC_COST] = 'zeros';
+    fake.state.lastTsFor[ELEC_COST] = NOW / 1000;
+    const series = await provider.getReadings(
+      METER,
+      query({
+        metric: 'cost',
+        interval: 'hour',
+        from: at('2026-04-08T23:00'),
+        to: at('2026-04-09T03:00'),
+      }),
+    );
+    expect(series.lastReadingAt).toBe('2026-04-09T00:00:00.000Z');
+    expect(series.points.map((p) => p.value)).toEqual([12, 12, 12, null]);
+    expect(series.missingIntervals).toBe(1);
+  });
+
+  it('reports no data, not zero, when the energy resource has none yet', async () => {
+    const { fake, provider, readingCalls } = setup();
+    fake.state.missingFor[ELEC_COST] = 'zeros';
+    fake.state.lastTsFor[ELEC] = 0;
+    fake.state.lastTsFor[ELEC_COST] = NOW / 1000;
+    const series = await provider.getReadings(
+      METER,
+      query({ metric: 'cost', from: at('2026-04-07'), to: at('2026-04-09') }),
+    );
+    expect(series.total).toBeNull();
+    expect(series.lastReadingAt).toBeUndefined();
+    expect(series.points.every((p) => p.value === null)).toBe(true);
+    expect(readingCalls()).toHaveLength(0);
+  });
+});
+
 describe('Glowmarkt data status, tariff and meter reads', () => {
   it('reports the first and latest reading', async () => {
     const { provider } = setup();
@@ -198,6 +233,13 @@ describe('Glowmarkt data status, tariff and meter reads', () => {
     const { fake, provider } = setup();
     fake.state.lastTs = 0;
     expect((await provider.getDataStatus(GAS)).lastReadingAt).toBeUndefined();
+  });
+
+  it('drops the first reading when there is no latest one (Glowmarkt says "now")', async () => {
+    const { fake, provider } = setup();
+    fake.state.lastTs = 0;
+    fake.state.firstTs = NOW / 1000;
+    expect(await provider.getDataStatus(GAS)).toEqual({});
   });
 
   it('reads the current tariff from the consumption resource', async () => {

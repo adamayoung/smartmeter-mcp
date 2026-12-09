@@ -164,19 +164,32 @@ export class GlowmarktProvider implements EnergyProvider {
     // weeks and months follow the caller's zone exactly through clock changes.
     const period = plan.stepMs === HALF_HOUR_MS ? 'PT30M' : 'PT1H';
     const maxSpan = period === 'PT30M' ? 10 * DAY_MS : 30 * DAY_MS;
-    const lastReadingAt = await this.#timestamp(resourceId, 'last-time', 'lastTs').catch(
-      (error: unknown) => {
-        if (error instanceof ProviderError && error.kind === 'auth') throw error;
-        return undefined;
-      },
+    // Cost can't arrive before energy, and Glowmarkt fills a cost series with zeros (not nulls)
+    // where there's no data, so bound cost readings by the energy resource's latest reading too.
+    const latest = await Promise.all(
+      [...new Set([resourceId, energyId])].map((id) =>
+        this.#timestamp(id, 'last-time', 'lastTs').then(
+          (at) => at ?? null,
+          (error: unknown) => {
+            if (error instanceof ProviderError && error.kind === 'auth') throw error;
+            return undefined;
+          },
+        ),
+      ),
     );
+    // null: the source says there's no data at all; undefined: last-time failed, so unknown.
+    const noData = latest.includes(null);
+    const known = latest.filter((at): at is number => typeof at === 'number');
+    const lastReadingAt = noData || known.length === 0 ? undefined : Math.min(...known);
 
     const samples = new Map<number, number | null>();
     let unit: string | undefined;
     // Nothing after the latest reading can have data, so don't ask for it.
-    const chunks = chunkRange(plan.fetchFrom, plan.fetchTo, maxSpan).filter(
-      (chunk) => lastReadingAt === undefined || chunk.start <= lastReadingAt,
-    );
+    const chunks = noData
+      ? []
+      : chunkRange(plan.fetchFrom, plan.fetchTo, maxSpan).filter(
+          (chunk) => lastReadingAt === undefined || chunk.start <= lastReadingAt,
+        );
     await inBatches(chunks, 4, async (chunk) => {
       const body = await this.#client.get(`resource/${resourceId}/readings`, {
         period,
@@ -214,8 +227,11 @@ export class GlowmarktProvider implements EnergyProvider {
       this.#timestamp(energyId, 'last-time', 'lastTs'),
     ]);
     const status: DataStatus = {};
-    if (first !== undefined) status.firstReadingAt = new Date(first);
-    if (last !== undefined) status.lastReadingAt = new Date(last);
+    if (last === undefined) return status;
+    // With no data yet Glowmarkt answers first-time with the current time; only trust a first
+    // reading that comes before the latest one.
+    if (first !== undefined && first <= last) status.firstReadingAt = new Date(first);
+    status.lastReadingAt = new Date(last);
     return status;
   }
 
