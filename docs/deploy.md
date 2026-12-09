@@ -25,18 +25,18 @@ Nothing secret is stored in the repo, the workflows or app settings:
 
 ## What gets created
 
-| Resource                                                                 | Created by                     |
-| ------------------------------------------------------------------------ | ------------------------------ |
-| Resource group `rg-smartmeter-mcp`                                       | `infra/setup.sh`               |
-| App registration + service principal + federated credential (GitHub)    | `infra/setup.sh`               |
+| Resource                                                                   | Created by                     |
+| -------------------------------------------------------------------------- | ------------------------------ |
+| Resource group `rg-smartmeter-mcp`                                         | `infra/setup.sh`               |
+| App registration + service principal + federated credential (GitHub)       | `infra/setup.sh`               |
 | Web app on the existing plan, HTTPS only, TLS 1.2+, FTP/SCM basic auth off | `infra/main.bicep`             |
-| User-assigned identity for the app; Key Vault (RBAC) + `oauth-token-key` | `infra/main.bicep`, `setup.sh` |
-| Website Contributor for the GitHub principal, scoped to the web app      | `infra/main.bicep`             |
-| Log Analytics (console + platform logs, 30 days, 0.15 GB/day cap)        | `infra/main.bicep`             |
-| Application Insights availability test on `/healthz`, 3 regions, 15 min  | `infra/main.bicep`             |
-| Action group + "server down" email alert (2+ regions failing)            | `infra/main.bicep`             |
-| GitHub `production` environment, Actions secrets and variables           | `infra/setup.sh`               |
-| Custom domain binding + managed certificate                              | `infra/custom-domain.sh`       |
+| User-assigned identity for the app; Key Vault (RBAC) + `oauth-token-key`   | `infra/main.bicep`, `setup.sh` |
+| Website Contributor for the GitHub principal, scoped to the web app        | `infra/main.bicep`             |
+| Log Analytics (console + platform logs, 30 days, 0.15 GB/day cap)          | `infra/main.bicep`             |
+| Application Insights availability test on `/healthz`, 3 regions, 15 min    | `infra/main.bicep`             |
+| Action group + "server down" email alert (2+ regions failing)              | `infra/main.bicep`             |
+| GitHub `production` environment, Actions secrets and variables             | `infra/setup.sh`               |
+| Custom domain binding + managed certificate                                | `infra/custom-domain.sh`       |
 
 The audit log is the app's JSON stdout, so it lands in the `AppServiceConsoleLogs` table.
 
@@ -65,15 +65,15 @@ CUSTOM_DOMAIN=smartmeter.example.com \
   ./infra/setup.sh
 ```
 
-| Setting               | Where                     | Notes                                                    |
-| --------------------- | ------------------------- | -------------------------------------------------------- |
-| `AZURE_CLIENT_ID`     | Actions secret            | the GitHub app registration                              |
-| `AZURE_TENANT_ID`     | Actions secret            |                                                          |
-| `AZURE_SUBSCRIPTION_ID` | Actions secret          |                                                          |
-| `AZURE_RESOURCE_GROUP` | Actions variable         | `rg-smartmeter-mcp`                                      |
-| `AZURE_APP_NAME`      | Actions variable          | `smartmeter-mcp-<hash>`                                  |
-| `ALLOWED_USERS`       | web app setting (setup)   | `source:username` entries; kept on re-runs               |
-| `OAUTH_REDIRECT_URIS` | web app setting (setup)   | extra OAuth redirect URIs; kept on re-runs               |
+| Setting                 | Where                   | Notes                                      |
+| ----------------------- | ----------------------- | ------------------------------------------ |
+| `AZURE_CLIENT_ID`       | Actions secret          | the GitHub app registration                |
+| `AZURE_TENANT_ID`       | Actions secret          |                                            |
+| `AZURE_SUBSCRIPTION_ID` | Actions secret          |                                            |
+| `AZURE_RESOURCE_GROUP`  | Actions variable        | `rg-smartmeter-mcp`                        |
+| `AZURE_APP_NAME`        | Actions variable        | `smartmeter-mcp-<hash>`                    |
+| `ALLOWED_USERS`         | web app setting (setup) | `source:username` entries; kept on re-runs |
+| `OAUTH_REDIRECT_URIS`   | web app setting (setup) | extra OAuth redirect URIs; kept on re-runs |
 
 The uptime alert is only created once the app exists (a re-run of `setup.sh`), so a fresh setup
 doesn't email about a container that hasn't been pushed yet.
@@ -89,10 +89,10 @@ stops at **Check the image is public**. Once: open the package settings link in 
 `setup.sh` prints the two DNS records. At the DNS provider add, **not proxied** (Cloudflare "DNS
 only", grey cloud), so the managed certificate can be issued and renewed:
 
-| Type  | Name               | Content                                 |
-| ----- | ------------------ | --------------------------------------- |
-| CNAME | `smartmeter`       | `<app>.azurewebsites.net`               |
-| TXT   | `asuid.smartmeter` | the app's `customDomainVerificationId`  |
+| Type  | Name               | Content                                |
+| ----- | ------------------ | -------------------------------------- |
+| CNAME | `smartmeter`       | `<app>.azurewebsites.net`              |
+| TXT   | `asuid.smartmeter` | the app's `customDomainVerificationId` |
 
 Then:
 
