@@ -50,7 +50,8 @@ waits until `/healthz` reports the new revision.
 Rolling back means re-running Deploy on an older commit. Every commit's image stays on ghcr.io.
 
 Infrastructure changes (`infra/main.bicep`) are not deployed by CI. Re-run `infra/setup.sh`;
-it keeps the image CI last deployed.
+it keeps the image CI last deployed. Don't run it while Deploy is running (both write the web app, and
+the later write can restore stale settings); the script waits for a running Deploy to finish.
 
 ## One-time setup
 

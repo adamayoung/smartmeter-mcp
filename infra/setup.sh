@@ -48,6 +48,15 @@ LOCATION="$(az resource show --ids "$PLAN_ID" --query location -o tsv | tr -d ' 
 echo "Subscription: $(az account show --query name -o tsv)"
 echo "Plan:         $PLAN_ID ($LOCATION)"
 
+# The Deploy workflow and this script both write the web app; overlapping, the later write can
+# restore stale app settings. Wait for any running deploy first.
+for i in $(seq 1 40); do
+  [[ -z "$(gh run list --repo "$REPO" --workflow deploy.yml --status in_progress --json databaseId --jq '.[].databaseId')" ]] && break
+  [[ $i -lt 40 ]] || { echo "a Deploy run is still in progress; try again when it finishes" >&2; exit 1; }
+  [[ $i -gt 1 ]] || echo "==> Waiting for the running Deploy workflow to finish"
+  sleep 15
+done
+
 echo "==> Resource providers"
 for ns in Microsoft.Web Microsoft.ManagedIdentity Microsoft.KeyVault Microsoft.OperationalInsights Microsoft.Insights Microsoft.AlertsManagement; do
   az provider register --namespace "$ns" --wait >/dev/null
