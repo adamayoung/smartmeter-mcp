@@ -1,0 +1,104 @@
+name: Deploy
+
+# Ships the app after CI passes on main (or by hand): builds and pushes the container image,
+# then points the existing Azure web app at it. Infrastructure changes are not made here; they
+# go through infra/setup.sh, run by an Owner. This workflow's Azure identity only has Website
+# Contributor on the one web app, and signs in with OpenID Connect (no Azure secrets stored).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write # push the image to ghcr.io with GITHUB_TOKEN
+  id-token: write # azure/login OIDC; Azure trusts only this repo's "production" environment
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # The environment is limited to the main branch, and the Azure federated credential trusts
+    # only this environment's subject.
+    environment:
+      name: production
+      url: ${{ steps.app.outputs.url }}
+    env:
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      APP_NAME: ${{ vars.AZURE_APP_NAME }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      IMAGE_REPO: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Build and push image to ghcr.io
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE_REPO="${IMAGE_REPO,,}" # registry paths must be lowercase
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+          docker build --pull \
+            --build-arg "GIT_SHA=$SHA" \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -t "$IMAGE_REPO:$SHA" -t "$IMAGE_REPO:latest" .
+          docker push "$IMAGE_REPO:$SHA"
+          docker push "$IMAGE_REPO:latest"
+          echo "IMAGE=$IMAGE_REPO:$SHA" >> "$GITHUB_ENV"
+
+      - name: Check the image is public
+        run: |
+          # App Service pulls without credentials, so the package must be public.
+          repo="${IMAGE_REPO#ghcr.io/}"; repo="${repo,,}"
+          token=$(curl -sS "https://ghcr.io/token?scope=repository:$repo:pull" | jq -r '.token // empty' || true)
+          if ! curl -fsS -o /dev/null -H "Authorization: Bearer $token" \
+               -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
+               "https://ghcr.io/v2/$repo/manifests/$SHA"; then
+            echo "::error::ghcr.io/$repo is not public yet. One-time fix: open https://github.com/users/${repo%%/*}/packages/container/${repo#*/}/settings, Change visibility > Public, then re-run this workflow."
+            exit 1
+          fi
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Point the web app at the new image
+        id: app
+        run: |
+          az webapp config set -g "$RESOURCE_GROUP" -n "$APP_NAME" \
+            --linux-fx-version "DOCKER|$IMAGE" -o none
+          host=$(az webapp show -g "$RESOURCE_GROUP" -n "$APP_NAME" --query defaultHostName -o tsv)
+          echo "host=$host" >> "$GITHUB_OUTPUT"
+          echo "url=https://$host/healthz" >> "$GITHUB_OUTPUT"
+          echo "Deployed \`$IMAGE\` to https://$host" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the new container
+        env:
+          HOST: ${{ steps.app.outputs.host }}
+        run: |
+          # App Service pulls the new image and swaps containers while the old one keeps answering.
+          # /healthz reports the image's revision (GIT_SHA build arg), so wait until it's this one.
+          for i in $(seq 1 40); do
+            body=$(curl -fsS --max-time 10 "https://$HOST/healthz" || true)
+            revision=$(jq -r '.revision // empty' <<<"$body" 2>/dev/null || true)
+            if [[ "$(jq -r '.status // empty' <<<"$body" 2>/dev/null)" == ok ]] && \
+               { [[ "$revision" == "$SHA" ]] || [[ -z "$revision" && $i -ge 4 ]]; }; then
+              echo "$body"
+              echo "Healthy after $((i * 15))s"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::$SHA did not become healthy within 10 minutes (last /healthz: ${body:-no answer}). Check Log stream in the Azure portal."
+          exit 1
