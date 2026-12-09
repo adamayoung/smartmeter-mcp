@@ -20,7 +20,15 @@ export const meterTools: ToolModule = {
         runTool(context, 'list_meters', async () => {
           const meters = await context.provider.listMeters();
           const fuels = [...new Set(meters.map((meter) => meter.fuel))].sort().join(',');
-          return jsonResult({ meters }, { meters: meters.length, fuels });
+          const note =
+            meters.length === 0
+              ? 'No meters are set up on this account yet. A newly connected account can take a ' +
+                'day or more before its meters appear.'
+              : undefined;
+          return jsonResult(note === undefined ? { meters } : { meters, note }, {
+            meters: meters.length,
+            fuels,
+          });
         }),
     );
   },

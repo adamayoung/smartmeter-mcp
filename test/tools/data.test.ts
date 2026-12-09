@@ -195,3 +195,31 @@ describe('get_meter_reads', () => {
     });
   });
 });
+
+describe('a new account with no data yet', () => {
+  it('says so instead of reporting zero', async () => {
+    const { client, fake } = await connect();
+    fake.state.lastTs = 0;
+    fake.state.firstTs = 0;
+    const readings = await client.callTool({ name: 'get_readings', arguments: ARGS.get_readings });
+    expect(readings.isError).toBeFalsy();
+    const series = readings.structuredContent as { total: unknown; note: string };
+    expect(series.total).toBeNull();
+    expect(series.note).toContain('no readings yet');
+
+    const status = await client.callTool({ name: 'get_data_status', arguments: {} });
+    const { meters } = status.structuredContent as {
+      meters: { lastReadingAt: unknown; note: string }[];
+    };
+    expect(meters[0]?.lastReadingAt).toBeNull();
+    expect(meters[0]?.note).toContain('no readings yet');
+  });
+
+  it('explains an account with no meters', async () => {
+    const { client, fake } = await connect();
+    fake.state.entities = [];
+    const result = await client.callTool({ name: 'list_meters', arguments: {} });
+    expect(result.structuredContent).toMatchObject({ meters: [] });
+    expect(text(result.content)).toContain('No meters');
+  });
+});

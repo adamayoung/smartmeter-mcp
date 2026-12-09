@@ -6,6 +6,9 @@ import { jsonResult, READ_ONLY, runTool } from './result.js';
 
 const DEFAULT_TIME_ZONE = 'Europe/London';
 const HOUR_MS = 3_600_000;
+const NO_DATA_YET =
+  'This meter has no readings yet. A newly connected account can take a day or more before ' +
+  'its first data arrives; this is not zero usage.';
 
 const meterId = z.string().min(1).max(200).describe('A meterId from list_meters.');
 
@@ -80,8 +83,14 @@ export const readingTools: ToolModule = {
             metric: args.metric,
             timeZone,
           });
+          const note =
+            series.total !== null
+              ? undefined
+              : series.lastReadingAt === undefined
+                ? NO_DATA_YET
+                : `No data has arrived for this range yet; the latest reading is from ${series.lastReadingAt}.`;
           return jsonResult(
-            { ...series },
+            { ...series, ...(note === undefined ? {} : { note }) },
             {
               interval: args.interval,
               metric: args.metric,
@@ -124,6 +133,7 @@ export const readingTools: ToolModule = {
                 const last = status.lastReadingAt;
                 return {
                   ...target,
+                  ...(last === undefined ? { note: NO_DATA_YET } : {}),
                   firstReadingAt: status.firstReadingAt?.toISOString() ?? null,
                   lastReadingAt: last?.toISOString() ?? null,
                   lagHours:
