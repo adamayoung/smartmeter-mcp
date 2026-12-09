@@ -41,8 +41,12 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
     /** Epoch seconds of the first and latest reading (0 = none). */
     firstTs: Math.floor(Date.UTC(2024, 0, 1) / 1000),
     lastTs: Math.floor(now() / 1000) - 36 * 3600,
+    /** Per-resource override of lastTs. */
+    lastTsFor: {} as Record<string, number>,
     /** How the readings endpoint reports intervals with no data. */
     missing: 'nulls' as 'nulls' | 'zeros' | 'omit',
+    /** Per-resource override of missing (live, cost resources answer zeros). */
+    missingFor: {} as Record<string, 'nulls' | 'zeros' | 'omit'>,
     /** Report reading timestamps in milliseconds instead of seconds. */
     msTimestamps: false,
     /** Make the next N readings calls answer 503. */
@@ -153,7 +157,12 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
       case 'first-time':
         return Promise.resolve(json(200, { status: 'OK', data: { firstTs: state.firstTs } }));
       case 'last-time':
-        return Promise.resolve(json(200, { status: 'OK', data: { lastTs: state.lastTs } }));
+        return Promise.resolve(
+          json(200, {
+            status: 'OK',
+            data: { lastTs: state.lastTsFor[resourceId] ?? state.lastTs },
+          }),
+        );
       case 'meterread':
         return Promise.resolve(
           typeof state.meterread === 'number'
@@ -187,13 +196,15 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
       return json(400, { error: 'bad query' });
     }
     const perHalfHour = resourceId === ELEC_COST ? 6 : 0.25;
+    const lastTs = state.lastTsFor[resourceId] ?? state.lastTs;
+    const missing = state.missingFor[resourceId] ?? state.missing;
     const data: [number, number | null][] = [];
     for (let at = from; at <= to; at += step) {
-      const arrived = at <= state.lastTs * 1000 && at >= state.firstTs * 1000;
+      const arrived = at <= lastTs * 1000 && at >= state.firstTs * 1000;
       const value = (perHalfHour * step) / 1_800_000;
-      if (!arrived && state.missing === 'omit') continue;
+      if (!arrived && missing === 'omit') continue;
       const ts = state.msTimestamps ? at : at / 1000;
-      data.push([ts, arrived ? value : state.missing === 'zeros' ? 0 : null]);
+      data.push([ts, arrived ? value : missing === 'zeros' ? 0 : null]);
     }
     return json(200, {
       status: 'OK',
