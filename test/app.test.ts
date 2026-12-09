@@ -1,0 +1,332 @@
+import request from 'supertest';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { loadConfig } from '../src/config.js';
+import { createApp } from '../src/http/app.js';
+import { jsonResult } from '../src/tools/result.js';
+import type { ToolModule } from '../src/tools/types.js';
+import { createLogger } from '../src/util/logger.js';
+
+const USERNAME = 'me@example.com';
+const PASSWORD = 'correct horse battery';
+const basic = (user: string, pass: string) =>
+  `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
+const AUTH = basic(USERNAME, PASSWORD);
+const MCP_HEADERS = { Accept: 'application/json, text/event-stream' };
+
+/** Test-only module proving that tool handlers receive the request's credentials. */
+const probeTools: ToolModule = {
+  name: 'probe',
+  register(server, context) {
+    server.registerTool(
+      'whoami',
+      { description: 'Echo the caller account', annotations: { readOnlyHint: true } },
+      () =>
+        jsonResult({ source: context.credentials.source, username: context.credentials.username }),
+    );
+    server.registerTool(
+      'reject',
+      { description: 'Simulate the source rejecting the password', inputSchema: { n: z.number() } },
+      () => {
+        context.reportAuthFailure();
+        return {
+          content: [{ type: 'text', text: 'The source rejected the credentials' }],
+          isError: true,
+        };
+      },
+    );
+  },
+};
+
+function setup(env: NodeJS.ProcessEnv = {}) {
+  const lines: string[] = [];
+  const logger = createLogger({ level: 'debug', sink: (line) => lines.push(line) });
+  const app = createApp(loadConfig({ AUTH_FAILURE_LIMIT: '3', ...env }), {
+    logger,
+    toolModules: [probeTools],
+  });
+  return { app, lines };
+}
+
+const rpc = (method: string, params: Record<string, unknown> = {}, id = 1) => ({
+  jsonrpc: '2.0',
+  id,
+  method,
+  params,
+});
+
+const initialize = rpc('initialize', {
+  protocolVersion: '2025-06-18',
+  capabilities: {},
+  clientInfo: { name: 'test', version: '0.0.0' },
+});
+
+describe('HTTP app', () => {
+  it('serves an unauthenticated health check', async () => {
+    const { app } = setup();
+    const res = await request(app).get('/healthz');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'ok' });
+  });
+
+  it('challenges requests without credentials', async () => {
+    const { app } = setup();
+    const res = await request(app).post('/mcp').set(MCP_HEADERS).send(initialize);
+    expect(res.status).toBe(401);
+    expect(res.headers['www-authenticate']).toMatch(/^Basic realm="smartmeter-mcp"/);
+  });
+
+  it('only allows POST on /mcp', async () => {
+    const { app } = setup();
+    const res = await request(app).get('/mcp').set('Authorization', AUTH);
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe('POST');
+  });
+
+  it('initializes and lists tools with valid credentials', async () => {
+    const { app } = setup();
+    const init = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(init.status).toBe(200);
+    expect(init.body.result.serverInfo.name).toBe('smartmeter-mcp');
+    expect(init.headers['mcp-session-id']).toBeUndefined(); // stateless
+
+    const list = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(rpc('tools/list'));
+    expect(list.body.result.tools.map((t: { name: string }) => t.name)).toEqual([
+      'whoami',
+      'reject',
+    ]);
+  });
+
+  it('gives tool handlers the credentials of their own request only', async () => {
+    const { app } = setup();
+    const call = (user: string) =>
+      request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', basic(user, PASSWORD))
+        .send(rpc('tools/call', { name: 'whoami', arguments: {} }));
+    const [a, b] = await Promise.all([call('a@example.com'), call('b@example.com')]);
+    expect(a.body.result.structuredContent).toEqual({
+      source: 'glowmarkt',
+      username: 'a@example.com',
+    });
+    expect(b.body.result.structuredContent).toEqual({
+      source: 'glowmarkt',
+      username: 'b@example.com',
+    });
+  });
+
+  it('never writes the password or Authorization header to the log', async () => {
+    const { app, lines } = setup();
+    await request(app).post('/mcp').set(MCP_HEADERS).set('Authorization', AUTH).send(initialize);
+    await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(rpc('tools/call', { name: 'reject', arguments: { n: 1 } }));
+    const log = lines.join('\n');
+    expect(lines.length).toBeGreaterThan(0);
+    expect(log).not.toContain(PASSWORD);
+    expect(log).not.toContain(AUTH.slice(6));
+    expect(log).not.toContain(USERNAME);
+  });
+
+  it('enforces the ALLOWED_USERS allowlist per source', async () => {
+    const { app } = setup({ ALLOWED_USERS: 'glowmarkt:Me@Example.com' });
+    const ok = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(ok.status).toBe(200);
+    const denied = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', basic('someone@else.com', PASSWORD))
+      .send(initialize);
+    expect(denied.status).toBe(403);
+  });
+
+  it('rate limits an IP after repeated malformed credentials', async () => {
+    const { app } = setup();
+    for (let i = 0; i < 3; i += 1) {
+      const res = await request(app)
+        .post('/mcp')
+        .set('Authorization', 'Basic !!!')
+        .send(initialize);
+      expect(res.status).toBe(401);
+    }
+    const blocked = await request(app).post('/mcp').set('Authorization', AUTH).send(initialize);
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('rate limits when tools report the source rejected the credentials', async () => {
+    const { app } = setup();
+    for (let i = 0; i < 3; i += 1) {
+      await request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', AUTH)
+        .send(rpc('tools/call', { name: 'reject', arguments: { n: i } }));
+    }
+    const blocked = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(blocked.status).toBe(429);
+  });
+
+  it('honours X-Forwarded-For only from a loopback proxy', async () => {
+    const { app } = setup();
+    // supertest connects over loopback, so the forwarded address is the rate-limit key.
+    for (let i = 0; i < 3; i += 1) {
+      await request(app)
+        .post('/mcp')
+        .set('X-Forwarded-For', '203.0.113.7')
+        .set('Authorization', 'Basic !!!')
+        .send(initialize);
+    }
+    const other = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('X-Forwarded-For', '203.0.113.8')
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(other.status).toBe(200);
+  });
+
+  it('rate limits by client IP behind Azure App Service, ignoring the port', async () => {
+    const { app } = setup({ TRUST_PROXY: '1' });
+    // App Service's front end appends `ip:port`, with a new port per connection. A spoofed
+    // left-hand entry must not change the key either.
+    for (let i = 0; i < 3; i += 1) {
+      await request(app)
+        .post('/mcp')
+        .set('X-Forwarded-For', `198.51.100.${i}, 203.0.113.7:${50000 + i}`)
+        .set('Authorization', 'Basic !!!')
+        .send(initialize);
+    }
+    const blocked = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('X-Forwarded-For', '203.0.113.7:60000')
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(blocked.status).toBe(429);
+
+    const other = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('X-Forwarded-For', '203.0.113.8:60001')
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(other.status).toBe(200);
+  });
+
+  it('rejects unexpected Host headers when ALLOWED_HOSTS is set', async () => {
+    const { app } = setup({ ALLOWED_HOSTS: 'vm.example.ts.net' });
+    const bad = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Host', 'evil.example.com')
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(bad.status).toBe(403);
+    const good = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Host', 'vm.example.ts.net')
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(good.status).toBe(200);
+    const health = await request(app).get('/healthz').set('Host', 'evil.example.com');
+    expect(health.status).toBe(200);
+  });
+
+  it('returns a JSON-RPC parse error for invalid JSON', async () => {
+    const { app } = setup();
+    const res = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .set('Content-Type', 'application/json')
+      .send('{not json');
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe(-32700);
+  });
+  it('takes the source from X-Energy-Source and refuses unknown sources', async () => {
+    const { app } = setup();
+    const call = (source: string) =>
+      request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', AUTH)
+        .set('X-Energy-Source', source)
+        .send(rpc('tools/call', { name: 'whoami', arguments: {} }));
+    const ok = await call('Glowmarkt');
+    expect(ok.body.result.structuredContent).toEqual({ source: 'glowmarkt', username: USERNAME });
+    const unknown = await call('octopus');
+    expect(unknown.status).toBe(400);
+  });
+
+  it('serves the image revision on /healthz when GIT_SHA is set', async () => {
+    const { app } = setup();
+    const before = process.env.GIT_SHA;
+    process.env.GIT_SHA = 'abc1234';
+    try {
+      const res = await request(app).get('/healthz');
+      expect(res.body).toMatchObject({ status: 'ok', revision: 'abc1234' });
+    } finally {
+      if (before === undefined) delete process.env.GIT_SHA;
+      else process.env.GIT_SHA = before;
+    }
+  });
+
+  it('writes one audit line per tool call, without the username', async () => {
+    const { app, lines } = setup();
+    await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(rpc('tools/call', { name: 'whoami', arguments: {} }));
+    const audits = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === 'audit');
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      audit: 'tool_call',
+      tool: 'whoami',
+      outcome: 'ok',
+      source: 'glowmarkt',
+      client: { auth: 'basic' },
+    });
+    expect(JSON.stringify(audits)).not.toContain(USERNAME);
+  });
+
+  it('limits tool calls per account and audits the refusal', async () => {
+    const { app, lines } = setup({ READ_CALLS_PER_MINUTE: '2' });
+    const call = () =>
+      request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', AUTH)
+        .send(rpc('tools/call', { name: 'whoami', arguments: {} }));
+    await call();
+    await call();
+    const refused = await call();
+    expect(refused.body.result.isError).toBe(true);
+    expect(refused.body.result.content[0].text).toContain('Rate limit reached');
+    const last = JSON.parse(lines.filter((l) => l.includes('"audit"')).at(-1) ?? '{}');
+    expect(last).toMatchObject({ outcome: 'error', errorClass: 'rate_limited' });
+  });
+});

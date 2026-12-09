@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run build
+
+  image:
+    # Smoke-test the Dockerfile. Pushing to ghcr.io is deploy.yml's job, after CI passes on main.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build container image
+        run: docker build --build-arg GIT_SHA=${{ github.sha }} -t smartmeter-mcp:ci .
+      - name: Start it and check /healthz
+        run: |
+          docker run -d --name app -p 3000:3000 smartmeter-mcp:ci
+          for i in $(seq 1 20); do
+            if body=$(curl -fsS http://127.0.0.1:3000/healthz); then
+              echo "$body"
+              echo "$body" | grep -q '"revision":"${{ github.sha }}"'
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs app
+          exit 1

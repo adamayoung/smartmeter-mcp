@@ -1,0 +1,23 @@
+.git
+.github
+.claude
+node_modules
+dist
+coverage
+docs
+infra
+scripts
+test
+*.md
+.env
+.env.*
+npm-debug.log*
+Dockerfile
+.dockerignore
+
+# Never send local secrets into the build context.
+*.pem
+*.key
+*.p12
+.npmrc
+secrets/
