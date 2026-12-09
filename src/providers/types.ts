@@ -14,7 +14,7 @@ export interface Meter {
   units: { energy: 'kWh'; cost: 'pence' };
   /** Which metrics `getReadings` can return for this meter. */
   metrics: Metric[];
-  capabilities: { meterReads: boolean; tariffHistory: boolean };
+  capabilities: { tariffHistory: boolean };
 }
 
 export interface ReadingQuery {
@@ -27,15 +27,24 @@ export interface ReadingQuery {
 }
 
 export interface ReadingPoint {
+  /** Bucket start, ISO 8601 with the zone's offset. The bucket runs to the next point's start. */
   start: string;
-  end: string;
+  /** Sum over the bucket, or null when no data has arrived for any of it. */
   value: number | null;
+  /** Source intervals in the bucket (up to now) with no data yet. Left out when none. */
+  missingIntervals?: number;
 }
 
 export interface ReadingSeries {
   unit: string;
   interval: Interval;
+  timeZone: string;
   points: ReadingPoint[];
+  /** Sum of the non-null points, or null when there are none. */
+  total: number | null;
+  missingIntervals: number;
+  /** Latest reading the source holds for this meter, ISO 8601 UTC. */
+  lastReadingAt?: string;
 }
 
 export interface DataStatus {
@@ -58,6 +67,13 @@ export interface Tariff {
   dynamicCode?: string;
 }
 
+export interface TariffResult {
+  /** Newest first. */
+  tariffs: Tariff[];
+  /** Caveats the model should pass on (units, staleness, VAT). */
+  notes: string[];
+}
+
 export interface MeterRead {
   at: string;
   value: number;
@@ -77,7 +93,7 @@ export interface EnergyProvider {
   listMeters(): Promise<Meter[]>;
   getReadings(meterId: string, query: ReadingQuery): Promise<ReadingSeries>;
   getDataStatus(meterId: string): Promise<DataStatus>;
-  getTariff(meterId: string, options: { history: boolean }): Promise<Tariff[]>;
+  getTariff(meterId: string, options: { history: boolean }): Promise<TariffResult>;
   /** Optional capability: cumulative register reads. */
   getMeterReads?(meterId: string): Promise<MeterRead[]>;
 }

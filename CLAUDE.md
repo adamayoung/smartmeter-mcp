@@ -82,7 +82,10 @@ src/providers/types.ts       EnergyProvider, ProviderFactory, Meter/Reading/Tari
 src/providers/registry.ts    ProviderRegistry: source id -> factory
 src/providers/glowmarkt/     client.ts (HTTP + sign-in + 401 retry), sessions.ts (token cache),
                              provider.ts (GlowmarktProvider, meter ids)
-src/tools/                   index.ts (module list), meters.ts (list_meters), result.ts
+src/providers/time.ts        Intl-only zone maths: parseInstant, bucketsFor (local days/weeks/months)
+src/providers/readings.ts    planReadings (limits: 1000 points, 731 days), chunkRange, aggregate
+src/tools/                   index.ts (module list), meters.ts (list_meters), readings.ts
+                             (get_readings, get_data_status), tariff.ts, meterReads.ts, result.ts
                              (jsonResult, errorResult, runTool, READ_ONLY)
 test/                        mirrors src; test/providers/fakeGlowmarkt.ts fakes the API over fetch
 ```
@@ -97,6 +100,11 @@ test/                        mirrors src; test/providers/fakeGlowmarkt.ts fakes 
   resource ids, readings, rates, exact dates or usernames in audit details.
 - Errors the model can act on are tool results, not thrown protocol errors. Providers throw
   `ProviderError`; `runTool` maps it in one place.
+- Readings are fetched in UTC (offset 0) at PT30M/PT1H and bucketed locally; never use Glowmarkt's
+  `offset` or P1D/P1W/P1M (one fixed offset per request breaks across clock changes). Data after
+  `last-time` is missing, even if the source says 0.
+- Endpoints that may legitimately refuse (`meterread`, `tariff`) use `client.tryGet`, so a 401
+  there can't feed the failed-auth limiter.
 - Ids returned by `list_meters` are what other tools accept. They're opaque and provider-owned.
 - Every tool needs: a registration/annotation check, a happy path through the fake, the auth
   failure path (asserts `reportAuthFailure` and no password in logs) and input validation cases.

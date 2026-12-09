@@ -57,7 +57,7 @@ describe('Glowmarkt provider', () => {
         name: 'Home electricity',
         units: { energy: 'kWh', cost: 'pence' },
         metrics: ['energy', 'cost'],
-        capabilities: { meterReads: false, tariffHistory: true },
+        capabilities: { tariffHistory: true },
       },
       {
         meterId: GAS,
@@ -65,7 +65,7 @@ describe('Glowmarkt provider', () => {
         name: 'Home gas',
         units: { energy: 'kWh', cost: 'pence' },
         metrics: ['energy'],
-        capabilities: { meterReads: false, tariffHistory: true },
+        capabilities: { tariffHistory: true },
       },
     ]);
   });
