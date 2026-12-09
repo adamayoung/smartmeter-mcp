@@ -80,8 +80,11 @@ jobs:
             --linux-fx-version "DOCKER|$IMAGE" -o none
           host=$(az webapp show -g "$RESOURCE_GROUP" -n "$APP_NAME" --query defaultHostName -o tsv)
           echo "host=$host" >> "$GITHUB_OUTPUT"
-          echo "url=https://$host/healthz" >> "$GITHUB_OUTPUT"
-          echo "Deployed \`$IMAGE\` to https://$host" >> "$GITHUB_STEP_SUMMARY"
+          public=$(az webapp config appsettings list -g "$RESOURCE_GROUP" -n "$APP_NAME" \
+            --query "[?name=='PUBLIC_URL'].value | [0]" -o tsv)
+          public="${public:-https://$host}"
+          echo "url=$public/mcp" >> "$GITHUB_OUTPUT"
+          echo "Deployed \`$IMAGE\`: $public/mcp" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Wait for the new container
         env:
