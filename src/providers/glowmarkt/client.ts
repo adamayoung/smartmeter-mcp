@@ -29,6 +29,8 @@ export interface GlowmarktClientOptions {
   sessions: GlowmarktSessions;
   fetch: typeof fetch;
   logger: Logger;
+  /** Pause before retrying a 429 or 5xx. */
+  retryDelayMs?: number;
 }
 
 /**
@@ -41,6 +43,7 @@ export class GlowmarktClient {
   readonly #sessions: GlowmarktSessions;
   readonly #fetch: typeof fetch;
   readonly #logger: Logger;
+  readonly #retryDelayMs: number;
 
   constructor(options: GlowmarktClientOptions) {
     this.#credentials = options.credentials;
@@ -48,6 +51,7 @@ export class GlowmarktClient {
     this.#sessions = options.sessions;
     this.#fetch = options.fetch;
     this.#logger = options.logger;
+    this.#retryDelayMs = options.retryDelayMs ?? 500;
   }
 
   /** Sign in for real (no cache). Throws `ProviderError('auth')` when the password is wrong. */
@@ -77,28 +81,62 @@ export class GlowmarktClient {
 
   /** GET a JSON resource under the API base, e.g. `virtualentity`. */
   async get(path: string, query?: Record<string, string>): Promise<unknown> {
+    const res = await this.#getWithRetry(path, query);
+    if (res.status === 401) {
+      await res.body?.cancel();
+      this.#sessions.invalidate(this.#credentials);
+      throw new ProviderError('auth', 'Glowmarkt rejected the session');
+    }
+    if (res.status === 404) {
+      await res.body?.cancel();
+      throw new ProviderError('not_found', 'That meter was not found.');
+    }
+    return this.#json(res, pathLabel(path));
+  }
+
+  /**
+   * GET for endpoints that may legitimately refuse (e.g. `meterread` without a CAD): any error
+   * status comes back as `{ ok: false, status }` instead of throwing. A 401 that survives a fresh
+   * sign-in is reported the same way, not as `auth`, so it can't feed the failed-auth limiter;
+   * a wrong password still throws `auth` from the sign-in itself.
+   */
+  async tryGet(
+    path: string,
+    query?: Record<string, string>,
+  ): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
+    const res = await this.#getWithRetry(path, query);
+    if (!res.ok) {
+      await res.body?.cancel();
+      this.#logger.info('glowmarkt refused', { path: pathLabel(path), status: res.status });
+      return { ok: false, status: res.status };
+    }
+    return { ok: true, body: await this.#json(res, pathLabel(path)) };
+  }
+
+  /** Send a GET, signing in again once on a 401 and retrying once on 429 or 5xx. */
+  async #getWithRetry(path: string, query?: Record<string, string>): Promise<Response> {
     const url = new URL(path, GLOWMARKT_BASE_URL);
     for (const [name, value] of Object.entries(query ?? {})) url.searchParams.set(name, value);
 
-    for (let attempt = 0; ; attempt += 1) {
+    let signedInAgain = false;
+    let retried = false;
+    for (;;) {
       const token = await this.#sessions.get(this.#credentials, () => this.signIn());
       const res = await this.#send(url.href, { method: 'GET', headers: { token } });
-      if (res.status === 401 && attempt === 0) {
+      if (res.status === 401 && !signedInAgain) {
         // Token revoked or expired early: forget it and sign in again, once.
+        signedInAgain = true;
         await res.body?.cancel();
         this.#sessions.invalidate(this.#credentials);
         continue;
       }
-      if (res.status === 401) {
+      if ((res.status === 429 || res.status >= 500) && !retried) {
+        retried = true;
         await res.body?.cancel();
-        this.#sessions.invalidate(this.#credentials);
-        throw new ProviderError('auth', 'Glowmarkt rejected the session');
+        await new Promise((resolve) => setTimeout(resolve, this.#retryDelayMs));
+        continue;
       }
-      if (res.status === 404) {
-        await res.body?.cancel();
-        throw new ProviderError('not_found', 'That meter was not found.');
-      }
-      return this.#json(res, pathLabel(path));
+      return res;
     }
   }
 

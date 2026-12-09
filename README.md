@@ -10,11 +10,23 @@ request carries them, either as HTTP Basic or inside an encrypted OAuth token th
 
 ## Tools
 
-| Tool          | What it does                                                                     |
-| ------------- | -------------------------------------------------------------------------------- |
-| `list_meters` | Electricity and gas meters on the account, with a `meterId` for the other tools. |
+| Tool              | What it does                                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `list_meters`     | Electricity and gas meters on the account, with a `meterId` for the other tools.                            |
+| `get_readings`    | kWh or cost (pence) summed into half-hour, hour, day, week or month buckets in a time zone (Europe/London). |
+| `get_data_status` | First and latest reading per meter and how many hours behind it is, to tell "no usage" from "not arrived".  |
+| `get_tariff`      | Current tariff (rates, standing charge, type), or every recorded tariff with `history: true`.               |
+| `get_meter_reads` | Cumulative register reads, where the meter supports them (Bright needs a Glow IHD/CAD).                     |
 
-More read tools (readings, tariffs, data status, meter reads) are coming in the next phase.
+Notes on the data:
+
+- `get_readings` fetches half-hourly or hourly data in UTC and builds buckets in the caller's
+  time zone, so days, weeks (Monday start) and months follow local midnight through clock
+  changes. A call returns at most 1000 points and covers at most 731 days.
+- Smart meter data arrives late (often a day or more, gas later). Intervals with no data are
+  `null` and counted in `missingIntervals`, never reported as zero.
+- Tariffs are what the meter records. The source doesn't state units; rates are taken as pence
+  per kWh and standing charges as pence per day, and whether VAT is included is unknown.
 
 ## Endpoints
 

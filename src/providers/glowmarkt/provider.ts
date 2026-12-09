@@ -1,14 +1,20 @@
 import { z } from 'zod';
+import { aggregate, chunkRange, planReadings } from '../readings.js';
 import type { SourceId } from '../sources.js';
+import { DAY_MS } from '../time.js';
 import {
   type DataStatus,
   type EnergyProvider,
   type Fuel,
   type Meter,
+  type MeterRead,
   ProviderError,
   type ProviderFactory,
+  type ReadingQuery,
   type ReadingSeries,
   type Tariff,
+  type TariffRate,
+  type TariffResult,
 } from '../types.js';
 import { BRIGHT_APPLICATION_ID, GlowmarktClient } from './client.js';
 import { GlowmarktSessions } from './sessions.js';
@@ -58,6 +64,9 @@ export function decodeMeterId(meterId: string): { energyId: string; costId?: str
 export interface GlowmarktFactoryOptions {
   applicationId?: string;
   sessions?: GlowmarktSessions;
+  /** Pause before retrying a 429 or 5xx (tests set 0). */
+  retryDelayMs?: number;
+  now?: () => number;
 }
 
 export function glowmarktFactory(options: GlowmarktFactoryOptions = {}): ProviderFactory {
@@ -74,7 +83,16 @@ export function glowmarktFactory(options: GlowmarktFactoryOptions = {}): Provide
       passwordLabel: 'Bright password',
     },
     create: (credentials, deps) =>
-      new GlowmarktProvider(new GlowmarktClient({ credentials, applicationId, sessions, ...deps })),
+      new GlowmarktProvider(
+        new GlowmarktClient({
+          credentials,
+          applicationId,
+          sessions,
+          retryDelayMs: options.retryDelayMs,
+          ...deps,
+        }),
+        options.now,
+      ),
   };
 }
 
@@ -82,9 +100,11 @@ export function glowmarktFactory(options: GlowmarktFactoryOptions = {}): Provide
 export class GlowmarktProvider implements EnergyProvider {
   readonly source: SourceId = 'glowmarkt';
   readonly #client: GlowmarktClient;
+  readonly #now: () => number;
 
-  constructor(client: GlowmarktClient) {
+  constructor(client: GlowmarktClient, now: () => number = Date.now) {
     this.#client = client;
+    this.#now = now;
   }
 
   async verifyCredentials(): Promise<void> {
@@ -123,32 +143,260 @@ export class GlowmarktProvider implements EnergyProvider {
           name: site === undefined || site === '' ? capitalise(fuel) : `${site} ${fuel}`,
           units: { energy: 'kWh', cost: 'pence' },
           metrics: costId === undefined ? ['energy'] : ['energy', 'cost'],
-          // Cumulative register reads need a Glow IHD/CAD; phase 2 detects that per meter.
-          capabilities: { meterReads: false, tariffHistory: true },
+          capabilities: { tariffHistory: true },
         });
       }
     }
     return meters;
   }
 
-  getReadings(meterId: string): Promise<ReadingSeries> {
-    decodeMeterId(meterId);
-    return Promise.reject(notYet());
+  async getReadings(meterId: string, query: ReadingQuery): Promise<ReadingSeries> {
+    const { energyId, costId } = decodeMeterId(meterId);
+    const resourceId = query.metric === 'cost' ? costId : energyId;
+    if (resourceId === undefined) {
+      throw new ProviderError(
+        'not_supported',
+        'This meter has no cost data. Use metric "energy" (kWh) instead.',
+      );
+    }
+    const plan = planReadings(query, this.#now());
+    // Data is fetched in UTC (offset 0) at 30 minutes or 1 hour and bucketed locally, so days,
+    // weeks and months follow the caller's zone exactly through clock changes.
+    const period = plan.stepMs === HALF_HOUR_MS ? 'PT30M' : 'PT1H';
+    const maxSpan = period === 'PT30M' ? 10 * DAY_MS : 30 * DAY_MS;
+    const lastReadingAt = await this.#timestamp(resourceId, 'last-time', 'lastTs').catch(
+      (error: unknown) => {
+        if (error instanceof ProviderError && error.kind === 'auth') throw error;
+        return undefined;
+      },
+    );
+
+    const samples = new Map<number, number | null>();
+    let unit: string | undefined;
+    // Nothing after the latest reading can have data, so don't ask for it.
+    const chunks = chunkRange(plan.fetchFrom, plan.fetchTo, maxSpan).filter(
+      (chunk) => lastReadingAt === undefined || chunk.start <= lastReadingAt,
+    );
+    await inBatches(chunks, 4, async (chunk) => {
+      const body = await this.#client.get(`resource/${resourceId}/readings`, {
+        period,
+        function: 'sum',
+        from: glowmarktTime(chunk.start),
+        // Glowmarkt's `to` looks inclusive; stop just short of the next chunk.
+        to: glowmarktTime(chunk.end - 1000),
+        offset: '0',
+        nulls: '1',
+      });
+      const parsed = Readings.safeParse(body);
+      if (!parsed.success) throw shapeError('readings', parsed.error);
+      unit ??= parsed.data.units;
+      for (const [rawTs, rawValue] of parsed.data.data) {
+        const at = Math.floor(toMs(rawTs) / plan.stepMs) * plan.stepMs;
+        if (at < chunk.start || at >= chunk.end) continue;
+        const value = toNumber(rawValue);
+        // Keep a real value over a null if a timestamp appears twice.
+        if (value !== null || !samples.has(at)) samples.set(at, value);
+      }
+    });
+
+    return aggregate(plan, samples, {
+      unit: unit ?? (query.metric === 'cost' ? 'pence' : 'kWh'),
+      interval: query.interval,
+      timeZone: query.timeZone,
+      lastReadingAt,
+    });
   }
 
-  getDataStatus(meterId: string): Promise<DataStatus> {
-    decodeMeterId(meterId);
-    return Promise.reject(notYet());
+  async getDataStatus(meterId: string): Promise<DataStatus> {
+    const { energyId } = decodeMeterId(meterId);
+    const [first, last] = await Promise.all([
+      this.#timestamp(energyId, 'first-time', 'firstTs'),
+      this.#timestamp(energyId, 'last-time', 'lastTs'),
+    ]);
+    const status: DataStatus = {};
+    if (first !== undefined) status.firstReadingAt = new Date(first);
+    if (last !== undefined) status.lastReadingAt = new Date(last);
+    return status;
   }
 
-  getTariff(meterId: string): Promise<Tariff[]> {
-    decodeMeterId(meterId);
-    return Promise.reject(notYet());
+  async getTariff(meterId: string, options: { history: boolean }): Promise<TariffResult> {
+    const { energyId, costId } = decodeMeterId(meterId);
+    // The spec ties `tariff` to energy resources and `tariff-list` to cost resources; try the
+    // other one too, since which one carries data isn't documented.
+    const candidates = options.history ? [costId, energyId] : [energyId, costId];
+    const endpoint = options.history ? 'tariff-list' : 'tariff';
+    let failed = false;
+    for (const resourceId of candidates) {
+      if (resourceId === undefined) continue;
+      const res = await this.#client.tryGet(`resource/${resourceId}/${endpoint}`);
+      if (!res.ok) {
+        failed ||= res.status >= 500;
+        continue;
+      }
+      const parsed = TariffBody.safeParse(res.body);
+      if (!parsed.success) throw shapeError(endpoint, parsed.error);
+      const tariffs = parsed.data.data
+        .map(parseTariff)
+        .filter((tariff): tariff is Tariff => tariff !== undefined)
+        .sort((a, b) => (b.effectiveFrom ?? '').localeCompare(a.effectiveFrom ?? ''));
+      if (tariffs.length === 0) continue;
+      return { tariffs: options.history ? tariffs : tariffs.slice(0, 1), notes: TARIFF_NOTES };
+    }
+    if (failed) throw new ProviderError('upstream', `Glowmarkt ${endpoint} failed`);
+    throw new ProviderError('not_supported', 'No tariff is recorded for this meter.');
+  }
+
+  async getMeterReads(meterId: string): Promise<MeterRead[]> {
+    const { energyId } = decodeMeterId(meterId);
+    const res = await this.#client.tryGet(`resource/${energyId}/meterread`);
+    const parsed = res.ok ? Readings.safeParse(res.body) : undefined;
+    const reads: MeterRead[] = [];
+    if (parsed?.success === true) {
+      for (const [ts, raw] of parsed.data.data) {
+        const value = toNumber(raw);
+        if (value === null) continue;
+        reads.push({
+          at: new Date(toMs(ts)).toISOString(),
+          value,
+          unit: parsed.data.units ?? 'kWh',
+        });
+      }
+    }
+    if (reads.length === 0) {
+      throw new ProviderError(
+        'not_supported',
+        "Cumulative meter reads aren't available for this meter. With Bright they need a Glow " +
+          'display (IHD/CAD) linked to the account. Use get_readings for consumption instead.',
+      );
+    }
+    return reads.sort((a, b) => b.at.localeCompare(a.at));
+  }
+
+  /** first-time / last-time as epoch ms, or undefined when Glowmarkt has no data yet. */
+  async #timestamp(
+    resourceId: string,
+    endpoint: 'first-time' | 'last-time',
+    field: 'firstTs' | 'lastTs',
+  ): Promise<number | undefined> {
+    const body = await this.#client.get(`resource/${resourceId}/${endpoint}`);
+    const parsed = z.object({ data: z.record(z.string(), z.unknown()) }).safeParse(body);
+    if (!parsed.success) throw shapeError(endpoint, parsed.error);
+    const value = toNumber(parsed.data.data[field]);
+    return value === null || value <= 0 ? undefined : toMs(value);
   }
 }
 
-function notYet(): ProviderError {
-  return new ProviderError('not_supported', 'This is not available from this server yet.');
+const HALF_HOUR_MS = 30 * 60_000;
+
+const TARIFF_NOTES = [
+  'This is the tariff recorded on the smart meter, which can be out of date after a supplier ' +
+    'or tariff change.',
+  'Units are not stated by the source: rates are taken to be pence per kWh and standing ' +
+    'charges pence per day. Whether VAT is included is unknown.',
+];
+
+const Value = z.union([z.number(), z.string(), z.null()]);
+const Readings = z.object({
+  units: z.string().optional(),
+  data: z.array(z.tuple([z.union([z.number(), z.string()]), Value]).rest(z.unknown())),
+});
+const TariffBody = z.object({ data: z.array(z.unknown()) });
+
+function shapeError(endpoint: string, error: z.ZodError): ProviderError {
+  // Name where the shape broke, never the values (they could be readings or rates).
+  const where = error.issues[0]?.path.join('.') ?? '';
+  return new ProviderError(
+    'upstream',
+    `Glowmarkt ${endpoint} returned an unexpected shape${where === '' ? '' : ` at ${where}`}`,
+  );
+}
+
+function toNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
+  return null;
+}
+
+/** Glowmarkt timestamps are epoch seconds; accept milliseconds too. */
+function toMs(value: number | string): number {
+  const number = Number(value);
+  return number > 1e11 ? number : number * 1000;
+}
+
+/** `yyyy-mm-ddThh:mm:ss` in UTC, the form the readings endpoint takes. */
+function glowmarktTime(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19);
+}
+
+async function inBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(run));
+  }
+}
+
+function parseTariff(raw: unknown): Tariff | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const entry = raw as Record<string, unknown>;
+  const details: Record<string, unknown>[] = [];
+  for (const plan of Array.isArray(entry.plan) ? (entry.plan as unknown[]) : []) {
+    const planDetail = (plan as { planDetail?: unknown } | null)?.planDetail;
+    for (const detail of Array.isArray(planDetail) ? (planDetail as unknown[]) : []) {
+      if (typeof detail === 'object' && detail !== null) {
+        details.push(detail as Record<string, unknown>);
+      }
+    }
+  }
+
+  const rates: TariffRate[] = [];
+  let standing: number | undefined;
+  let dynamicCode: string | undefined;
+  for (const detail of details) {
+    const standingValue = toNumber(detail.standing);
+    if (standingValue !== null) standing = standingValue;
+    if (typeof detail.dynamic === 'string' && detail.dynamic !== '') dynamicCode = detail.dynamic;
+    const rate = toNumber(detail.rate ?? detail.tourate);
+    if (rate === null) continue;
+    const item: TariffRate = { pencePerKwh: rate };
+    if (typeof detail.tier === 'number' || typeof detail.tier === 'string') {
+      item.tier = String(detail.tier);
+    }
+    if (typeof detail.time === 'string' && detail.time !== '') item.timeWindow = detail.time;
+    rates.push(item);
+  }
+  if (rates.length === 0 && standing === undefined && dynamicCode === undefined) return undefined;
+
+  const tariff: Tariff = {
+    type:
+      dynamicCode !== undefined
+        ? 'dynamic'
+        : rates.some((rate) => rate.timeWindow !== undefined)
+          ? 'time_of_use'
+          : rates.length > 1
+            ? 'block'
+            : 'flat',
+    rates,
+  };
+  const name = firstString(entry.name, entry.displayName);
+  if (name !== undefined) tariff.name = name;
+  const from = effectiveFrom(entry.from ?? entry.effectiveDate);
+  if (from !== undefined) tariff.effectiveFrom = from;
+  if (standing !== undefined) tariff.standingChargePencePerDay = standing;
+  if (dynamicCode !== undefined) tariff.dynamicCode = dynamicCode;
+  return tariff;
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string' && value !== '');
+}
+
+/** "2018-12-12 00:00:00" (zone not stated) becomes "2018-12-12T00:00:00", left as given. */
+function effectiveFrom(value: unknown): string | undefined {
+  if (typeof value === 'number') return new Date(toMs(value)).toISOString();
+  if (typeof value !== 'string' || value === '') return undefined;
+  return value.replace(' ', 'T');
 }
 
 function capitalise(value: string): string {

@@ -38,6 +38,58 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
       },
       { resourceId: GAS, name: 'gas consumption', classifier: 'gas.consumption' },
     ] as unknown,
+    /** Epoch seconds of the first and latest reading (0 = none). */
+    firstTs: Math.floor(Date.UTC(2024, 0, 1) / 1000),
+    lastTs: Math.floor(now() / 1000) - 36 * 3600,
+    /** How the readings endpoint reports intervals with no data. */
+    missing: 'nulls' as 'nulls' | 'zeros' | 'omit',
+    /** Report reading timestamps in milliseconds instead of seconds. */
+    msTimestamps: false,
+    /** Make the next N readings calls answer 503. */
+    failReadings: 0,
+    /** Glowmarkt's answer to meterread: reads, or an error status (no CAD). */
+    meterread: 403 as number | [number, number][],
+    tariff: {
+      [ELEC]: [
+        {
+          plan: [{ planDetail: [{ rate: 24.5 }, { standing: 53.35 }] }],
+          cid: 'PWER',
+          commodity: 'ELEC',
+          from: '2025-04-01 00:00:00',
+          name: 'TariffFromMeter',
+        },
+      ],
+    } as Record<string, unknown[]>,
+    tariffList: {
+      [ELEC_COST]: [
+        {
+          id: '1',
+          plan: [{ planDetail: [{ rate: 11.88 }, { standing: 30.66 }] }],
+          effectiveDate: '2023-12-12 00:00:00',
+          displayName: 'Old fixed',
+        },
+        {
+          id: '3',
+          plan: [
+            {
+              planDetail: [
+                { standing: 25 },
+                { tier: 1, rate: '16.26' },
+                { tier: 2, tourate: '5', time: '20:30-00:00' },
+              ],
+            },
+          ],
+          from: '2025-04-01 00:00:00',
+          name: 'My TOU Tariff',
+        },
+        {
+          id: '2',
+          plan: [{ planDetail: [{ standing: 25 }, { dynamic: 'AGILE-X' }] }],
+          from: '2024-06-01 00:00:00',
+          name: 'Dynamic',
+        },
+      ],
+    } as Record<string, unknown[]>,
   };
 
   const json = (status: number, body: unknown) =>
@@ -49,7 +101,7 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
   const fetch: typeof globalThis.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    const path = url.href.slice(GLOWMARKT_BASE_URL.length);
+    const path = url.href.slice(GLOWMARKT_BASE_URL.length).split('?')[0] ?? '';
     state.calls.push({
       method: init?.method ?? 'GET',
       path,
@@ -85,7 +137,69 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
     if (path === `virtualentity/${VE_ID}/resources`) {
       return Promise.resolve(json(200, { veId: VE_ID, name: 'Home', resources: state.resources }));
     }
-    return Promise.resolve(json(404, { error: 'not found' }));
+    const match = /^resource\/([0-9a-f-]{36})\/([a-z-]+)$/.exec(path);
+    const [, resourceId = '', endpoint = ''] = match ?? [];
+    if (![ELEC, ELEC_COST, GAS].includes(resourceId)) {
+      return Promise.resolve(json(404, { error: 'not found' }));
+    }
+    switch (endpoint) {
+      case 'readings': {
+        if (state.failReadings > 0) {
+          state.failReadings -= 1;
+          return Promise.resolve(json(503, { error: 'busy' }));
+        }
+        return Promise.resolve(readings(resourceId, url.searchParams));
+      }
+      case 'first-time':
+        return Promise.resolve(json(200, { status: 'OK', data: { firstTs: state.firstTs } }));
+      case 'last-time':
+        return Promise.resolve(json(200, { status: 'OK', data: { lastTs: state.lastTs } }));
+      case 'meterread':
+        return Promise.resolve(
+          typeof state.meterread === 'number'
+            ? json(state.meterread, { error: 'no CAD' })
+            : json(200, { units: 'kWh', data: state.meterread }),
+        );
+      case 'tariff':
+        return Promise.resolve(json(200, { data: state.tariff[resourceId] ?? [] }));
+      case 'tariff-list':
+        return Promise.resolve(json(200, { data: state.tariffList[resourceId] ?? [] }));
+      default:
+        return Promise.resolve(json(404, { error: 'not found' }));
+    }
+  };
+
+  /** Readings in UTC: 0.25 kWh per half hour (cost: 6p), `to` inclusive, like the real API. */
+  const readings = (resourceId: string, query: URLSearchParams) => {
+    const period = query.get('period');
+    const step = period === 'PT30M' ? 1_800_000 : period === 'PT1H' ? 3_600_000 : 0;
+    const from = Date.parse(`${query.get('from') ?? ''}Z`);
+    const to = Date.parse(`${query.get('to') ?? ''}Z`);
+    const maxDays = period === 'PT30M' ? 10 : 31;
+    if (
+      step === 0 ||
+      query.get('function') !== 'sum' ||
+      query.get('offset') !== '0' ||
+      Number.isNaN(from) ||
+      Number.isNaN(to) ||
+      to - from > maxDays * 86_400_000
+    ) {
+      return json(400, { error: 'bad query' });
+    }
+    const perHalfHour = resourceId === ELEC_COST ? 6 : 0.25;
+    const data: [number, number | null][] = [];
+    for (let at = from; at <= to; at += step) {
+      const arrived = at <= state.lastTs * 1000 && at >= state.firstTs * 1000;
+      const value = (perHalfHour * step) / 1_800_000;
+      if (!arrived && state.missing === 'omit') continue;
+      const ts = state.msTimestamps ? at : at / 1000;
+      data.push([ts, arrived ? value : state.missing === 'zeros' ? 0 : null]);
+    }
+    return json(200, {
+      status: 'OK',
+      units: resourceId === ELEC_COST ? 'pence' : 'kWh',
+      data,
+    });
   };
 
   return { fetch, state };
