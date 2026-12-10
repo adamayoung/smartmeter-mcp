@@ -92,11 +92,11 @@ jobs:
         run: |
           # App Service pulls the new image and swaps containers while the old one keeps answering.
           # /healthz reports the image's revision (GIT_SHA build arg), so wait until it's this one.
+          # Every image built here sets it, so a missing revision means an older container.
           for i in $(seq 1 40); do
             body=$(curl -fsS --max-time 10 "https://$HOST/healthz" || true)
             revision=$(jq -r '.revision // empty' <<<"$body" 2>/dev/null || true)
-            if [[ "$(jq -r '.status // empty' <<<"$body" 2>/dev/null)" == ok ]] && \
-               { [[ "$revision" == "$SHA" ]] || [[ -z "$revision" && $i -ge 4 ]]; }; then
+            if [[ "$(jq -r '.status // empty' <<<"$body" 2>/dev/null)" == ok && "$revision" == "$SHA" ]]; then
               echo "$body"
               echo "Healthy after $((i * 15))s"
               exit 0
