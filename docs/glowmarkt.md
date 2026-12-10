@@ -1,0 +1,83 @@
+# Glowmarkt notes
+
+What we know about the Glowmarkt API (the Bright app's backend) beyond its spec, and the quirks
+the provider works around. Most of this came from the spec, the open source `glowmarkt-rs`
+client and live testing; items marked **unverified** haven't been confirmed against a live account
+with data yet.
+
+## Where the spec is
+
+Swagger 2.0, rendered with swagger-ui (the JSON is the `swaggerDoc` inside `swagger-ui-init.js`):
+
+- `https://api.glowmarkt.com/api-docs/v0-1/resourcesys/` (resources, readings, tariffs)
+- `https://api.glowmarkt.com/api-docs/v0-1/vesys/` (virtual entities)
+
+The API base is `https://api.glowmarkt.com/api/v0-1/`.
+
+## Sign-in
+
+Not in the spec.
+
+- `POST auth` with `{ "username", "password" }` and an `applicationId` header. We use the Bright
+  app's public application id (`BRIGHT_APPLICATION_ID` in `client.ts`, overridable with
+  `GLOWMARKT_APPLICATION_ID`).
+- Success: `{ "valid": true, "token", "exp" }`, `exp` in **seconds** since the epoch.
+- Wrong password: `401` with `{ "valid": false }` (we also treat `403` and a `200` with
+  `valid: false` as a rejection).
+- Later calls send the token in a `token` header (not `Authorization`).
+
+## Model
+
+- A **virtual entity** (`virtualentity`) is a site; `virtualentity/{id}/resources` lists its
+  **resources**.
+- Each resource has a `classifier`. We expose `electricity.consumption` and `gas.consumption`,
+  paired with `electricity.consumption.cost` and `gas.consumption.cost` when present.
+- Our `meterId` is `<energyResourceId>` or `<energyResourceId>.<costResourceId>`. It's opaque to
+  tools; `decodeMeterId` validates both parts as UUIDs before they go into a path.
+
+## Endpoints we use
+
+| Endpoint                                | Used for                          | Notes                                                       |
+| --------------------------------------- | --------------------------------- | ----------------------------------------------------------- |
+| `virtualentity`, `…/{id}/resources`     | `list_meters`                     |                                                             |
+| `resource/{id}/readings`                | `get_readings`                    | `period`, `function=sum`, `from`, `to`, `offset`, `nulls=1` |
+| `resource/{id}/first-time`, `last-time` | `get_data_status`, bounding reads | `data.firstTs` / `data.lastTs`                              |
+| `resource/{id}/tariff`                  | `get_tariff`                      | via `tryGet`                                                |
+| `resource/{id}/tariff-list`             | `get_tariff` with `history`       | via `tryGet`                                                |
+| `resource/{id}/meterread`               | `get_meter_reads`                 | via `tryGet`; needs a Glow IHD/CAD                          |
+
+Not used: `catchup` (asks the DCC to pull fresh data; it changes state, so it's out of v1) and
+`daily-consumption-log`.
+
+## Quirks and how we handle them
+
+- **One offset per request.** `readings` takes a single `offset` in minutes, so a day/week/month
+  query across a clock change is wrong for part of the range. We always ask for `offset=0` at
+  `PT30M` or `PT1H` and bucket locally. Never use `P1D`, `P1W` or `P1M`.
+- **Range caps per period** (from `glowmarkt-rs`, **unverified**): about 10 days at `PT30M`, 31
+  at `PT1H`. We chunk at 10 and 30 days and fetch up to 4 chunks at a time.
+- **`to` looks inclusive.** We send `to` one second before the chunk end and drop samples outside
+  the chunk.
+- **Timestamps** come back as epoch seconds (sometimes strings). `toMs` handles both, and treats
+  values that already look like milliseconds as such.
+- **Zeros for missing data.** Cost resources return `0`, not `null`, where nothing has arrived.
+  Energy can do the same past `last-time`. So everything after the energy resource's `last-time`
+  is treated as missing, for cost as well.
+- **`first-time` with no data** returns roughly "now". We only trust a first reading that is
+  before the latest one.
+- **Late data.** Electricity typically lands a day or so late, gas later. A new account can take
+  about a day before meters or data appear.
+- **Tariff units aren't stated.** Live values look like pence (for example 29.78 per kWh, 53.04 per
+  day), so we report pence and say so in the result's `notes`. VAT inclusion is unknown.
+  Which of `tariff` / `tariff-list` answers for energy vs cost resources isn't documented, so we
+  try both resources.
+- **`meterread` refuses without a CAD.** It errors or returns nothing; we report `not_supported`.
+  It goes through `tryGet` so a refusal can't count as a failed sign-in.
+- **Session tokens can be revoked early.** On a `401` the client drops the cached token, signs in
+  again once and retries. A `429` or `5xx` is retried once after a short pause.
+
+## Still to confirm live
+
+Timestamp units on every endpoint, the inclusive `to`, `nulls=1` behaviour at the edges, the
+range caps, and tariff units. Confirm them the first time an account with a few days of data is
+available, then update this file and the provider's comments.

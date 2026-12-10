@@ -3,8 +3,16 @@
 Read-only MCP server for UK smart meter data (electricity and gas consumption and cost, tariffs,
 meter reads), served over the MCP Streamable HTTP transport. TypeScript, ESM, Node >= 22, official
 `@modelcontextprotocol/sdk`, Express 5, zod 4, vitest. Data comes from an energy **source** behind
-the `EnergyProvider` interface; v1 has one source, Glowmarkt (the Bright app). `README.md` has the
-user-facing docs.
+the `EnergyProvider` interface; v1 has one source, Glowmarkt (the Bright app).
+
+| Doc                                            | What's in it                                             |
+| ---------------------------------------------- | -------------------------------------------------------- |
+| `README.md`                                    | user-facing: tools, connecting, configuration            |
+| [`docs/architecture.md`](docs/architecture.md) | request flow, auth and stateless OAuth, providers, audit |
+| [`docs/glowmarkt.md`](docs/glowmarkt.md)       | Glowmarkt API, endpoints, quirks, what's unverified      |
+| [`docs/deploy.md`](docs/deploy.md)             | Azure resources, Deploy workflow, `infra/setup.sh`       |
+| `.claude/skills/add-tool`, `add-energy-source` | step-by-step recipes with the required tests             |
+| `.claude/skills/ship-and-verify`               | PR, merge, follow Deploy, live test, infra changes       |
 
 ## Commands
 
@@ -17,9 +25,25 @@ npm run dev          # tsx watch src/index.ts, listens on 0.0.0.0:3000
 npm run build        # tsc -> dist/ (src only)
 ```
 
-CI (`.github/workflows/ci.yml`, workflow name `CI`) runs the same steps plus `npm run build` on
-Node 22 and 24, and builds and starts the Docker image. `deploy.yml` (owned separately, with
-`infra/`) pushes `ghcr.io/adamayoung/smartmeter-mcp` and deploys after CI passes on main.
+## CI and deploy
+
+- `ci.yml` (workflow name `CI`, required for merge): the `check` steps plus `npm run build` on
+  Node 22 and 24, and an `image` job that builds the Dockerfile and checks `/healthz` reports
+  the `GIT_SHA` revision. It never pushes.
+- `infra.yml` (`Infra`, only when `infra/**` changes): `az bicep lint/build`, `bash -n`,
+  shellcheck.
+- `deploy.yml` (`Deploy`): runs after CI passes on a push to `main` (or by hand). Builds and
+  pushes `ghcr.io/adamayoung/smartmeter-mcp:<sha>` and `:latest`, swaps the web app's image via
+  OIDC (its Azure identity is Website Contributor on the one web app, nothing else) and waits for
+  `/healthz` to report the new sha. Rollback is re-running Deploy on an older commit.
+- Infrastructure (`infra/main.bicep`, app settings, Key Vault, alerts) is never changed by CI.
+  Apply it by running `infra/setup.sh` as a subscription Owner with the Azure and GitHub CLIs
+  signed in (for this project, on Adam's Mac via Remote Control). It's idempotent, keeps the
+  deployed image, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`, and waits for a running Deploy.
+- The app and its workflow (`ci.yml`, `Dockerfile`) and the infra side (`deploy.yml`, `infra/`,
+  `docs/deploy.md`) are kept apart: an app change shouldn't need an infra change, and the other
+  way round. If one does, say so in the PR.
+- After a deploy that changes tool behaviour, live-test the tools against the deployed server.
 
 ## Non-negotiable rules
 
@@ -114,6 +138,20 @@ test/                        mirrors src; test/providers/fakeGlowmarkt.ts fakes 
 Add `src/providers/<source>/` with a `ProviderFactory` (display name, login form labels, `create`),
 register it in `defaultRegistry` (`src/http/app.ts`). The sign-in page shows a picker once there's
 more than one source. No tool changes.
+
+## Glowmarkt quirks (details in `docs/glowmarkt.md`)
+
+- Sign-in is `POST auth` with the Bright `applicationId` header; the token goes in a `token`
+  header and `exp` is in seconds. Wrong password is `401 {"valid":false}`.
+- Cost resources return `0`, not `null`, where nothing has arrived, so cost is bounded by the
+  energy resource's `last-time`. `first-time` with no data returns about "now": ignore it unless
+  it's before `last-time`.
+- `readings` `to` looks inclusive; send one second before the chunk end. Chunk at 10 days
+  (PT30M) and 30 days (PT1H).
+- Tariff units aren't stated (they look like pence) and VAT is unknown: say so in `notes`.
+- `meterread` needs a Glow IHD/CAD; without one it's `not_supported`.
+- Unverified until an account with data is tested: timestamp units everywhere, inclusive `to`,
+  `nulls=1` edges, range caps.
 
 ## Style
 
