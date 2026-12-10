@@ -34,7 +34,7 @@ export async function connect(options: { password?: string; provider?: EnergyPro
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0.0.0' });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  return { client, lines, reportAuthFailure, fake };
+  return { client, lines, reportAuthFailure, fake, server };
 }
 
 export const audits = (lines: string[]) =>

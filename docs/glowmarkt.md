@@ -71,10 +71,16 @@ Not used: `catchup` (asks the DCC to pull fresh data; it changes state, so it's 
   day), so we report pence and say so in the result's `notes`. VAT inclusion is unknown.
   Which of `tariff` / `tariff-list` answers for energy vs cost resources isn't documented, so we
   try both resources.
-- **`meterread` refuses without a CAD.** It errors or returns nothing; we report `not_supported`.
-  It goes through `tryGet` so a refusal can't count as a failed sign-in.
+- **`meterread` refuses without a CAD.** It answers a `4xx` or returns nothing; we report
+  `not_supported`. A `429`/`5xx` (after the retry) or a body we can't parse is `upstream`, so an
+  outage isn't reported as missing hardware. It goes through `tryGet` so a refusal can't count as
+  a failed sign-in.
 - **Session tokens can be revoked early.** On a `401` the client drops the cached token, signs in
-  again once and retries. A `429` or `5xx` is retried once after a short pause.
+  again once and retries. A `401` on the fresh token isn't a password problem (the sign-in just
+  worked), so it's `not_found` for a `resource/...` path (likely an id from another account) and
+  `upstream` otherwise, never `auth`. A `429` or `5xx` is retried once after a short pause.
+- **Cost can lag energy.** If the cost resource has no data but the energy one does,
+  `get_readings` with `metric: "cost"` says so (`not_supported`) instead of "no data yet".
 
 ## Still to confirm live
 

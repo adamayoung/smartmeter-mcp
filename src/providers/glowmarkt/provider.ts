@@ -178,6 +178,14 @@ export class GlowmarktProvider implements EnergyProvider {
       ),
     );
     // null: the source says there's no data at all; undefined: last-time failed, so unknown.
+    const [resourceLatest, energyLatest = resourceLatest] = latest;
+    if (resourceLatest === null && energyLatest !== null && resourceId !== energyId) {
+      // Energy has data but cost doesn't yet. Reading cost anyway would show zeros as real.
+      throw new ProviderError(
+        'not_supported',
+        'No cost data has arrived for this meter yet. Use metric "energy" (kWh) instead.',
+      );
+    }
     const noData = latest.includes(null);
     const known = latest.filter((at): at is number => typeof at === 'number');
     const lastReadingAt = noData || known.length === 0 ? undefined : Math.min(...known);
@@ -204,7 +212,9 @@ export class GlowmarktProvider implements EnergyProvider {
       if (!parsed.success) throw shapeError('readings', parsed.error);
       unit ??= parsed.data.units;
       for (const [rawTs, rawValue] of parsed.data.data) {
-        const at = Math.floor(toMs(rawTs) / plan.stepMs) * plan.stepMs;
+        const ms = toMs(rawTs);
+        if (ms === undefined) continue;
+        const at = Math.floor(ms / plan.stepMs) * plan.stepMs;
         if (at < chunk.start || at >= chunk.end) continue;
         const value = toNumber(rawValue);
         // Keep a real value over a null if a timestamp appears twice.
@@ -265,14 +275,20 @@ export class GlowmarktProvider implements EnergyProvider {
   async getMeterReads(meterId: string): Promise<MeterRead[]> {
     const { energyId } = decodeMeterId(meterId);
     const res = await this.#client.tryGet(`resource/${energyId}/meterread`);
+    // A 4xx means no display (CAD) is linked; an outage is not a reason to say so.
+    if (!res.ok && (res.status === 429 || res.status >= 500)) {
+      throw new ProviderError('upstream', `Glowmarkt meterread failed`);
+    }
     const parsed = res.ok ? Readings.safeParse(res.body) : undefined;
+    if (parsed?.success === false) throw shapeError('meterread', parsed.error);
     const reads: MeterRead[] = [];
     if (parsed?.success === true) {
       for (const [ts, raw] of parsed.data.data) {
         const value = toNumber(raw);
-        if (value === null) continue;
+        const ms = toMs(ts);
+        if (value === null || ms === undefined) continue;
         reads.push({
-          at: new Date(toMs(ts)).toISOString(),
+          at: new Date(ms).toISOString(),
           value,
           unit: parsed.data.units ?? 'kWh',
         });
@@ -336,10 +352,17 @@ function toNumber(value: unknown): number | null {
   return null;
 }
 
-/** Glowmarkt timestamps are epoch seconds; accept milliseconds too. */
-function toMs(value: number | string): number {
-  const number = Number(value);
-  return number > 1e11 ? number : number * 1000;
+/**
+ * Glowmarkt timestamps are epoch seconds; accept milliseconds and ISO strings too. Undefined
+ * for anything else, so one odd entry is skipped instead of failing the call.
+ */
+function toMs(value: number | string): number | undefined {
+  const number = toNumber(value);
+  if (number !== null) return Math.abs(number) > 1e11 ? number : number * 1000;
+  if (typeof value !== 'string') return undefined;
+  // An ISO string without a zone is taken as UTC, like the readings query times.
+  const parsed = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`);
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 /** `yyyy-mm-ddThh:mm:ss` in UTC, the form the readings endpoint takes. */
@@ -410,7 +433,10 @@ function firstString(...values: unknown[]): string | undefined {
 
 /** "2018-12-12 00:00:00" (zone not stated) becomes "2018-12-12T00:00:00", left as given. */
 function effectiveFrom(value: unknown): string | undefined {
-  if (typeof value === 'number') return new Date(toMs(value)).toISOString();
+  if (typeof value === 'number') {
+    const ms = toMs(value);
+    return ms === undefined ? undefined : new Date(ms).toISOString();
+  }
   if (typeof value !== 'string' || value === '') return undefined;
   return value.replace(' ', 'T');
 }

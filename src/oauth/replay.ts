@@ -16,10 +16,15 @@ export class UsedTokens {
     this.#now = options.now ?? Date.now;
   }
 
+  /** Whether `id` has been used and hasn't expired yet. Doesn't mark it. */
+  has(id: string): boolean {
+    const seen = this.#used.get(id);
+    return seen !== undefined && seen > this.#now();
+  }
+
   /** Mark `id` used until `expiresAtMs`. False if it was already used. */
   consume(id: string, expiresAtMs: number): boolean {
-    const seen = this.#used.get(id);
-    if (seen !== undefined && seen > this.#now()) return false;
+    if (this.has(id)) return false;
     if (this.#used.size >= this.#maxEntries) this.#sweep();
     this.#used.set(id, expiresAtMs);
     return true;

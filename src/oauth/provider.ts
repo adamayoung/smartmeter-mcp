@@ -263,6 +263,13 @@ export class EnergyOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError('Refresh token was issued to another client');
     }
     this.#checkResource(resource);
+    // Refuse a spent token before signing in to the source with what it carries, so replaying
+    // one can't make us sign in to the account again and again. It's consumed after the check
+    // below succeeds, so a source outage doesn't burn it.
+    if (this.#used.has(token.jti)) {
+      this.#logger.warn('oauth refresh token reused');
+      throw new InvalidGrantError('Refresh token has already been used');
+    }
 
     // Re-check the account is still allowed and the password still works, so removing it from
     // ALLOWED_USERS or changing the password ends the sign-in at the next refresh instead of

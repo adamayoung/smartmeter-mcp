@@ -35,7 +35,7 @@ export function createMcpServer(
 }
 
 /**
- * Wrap `registerTool` so every tool, however it's registered, is counted against the caller's
+ * Wrap `registerTool` (and refuse the older `tool()`) so every tool is counted against the caller's
  * limits before its handler runs and writes one audit line when it finishes. Arguments are
  * validated before this runs, so malformed calls are neither counted nor audited.
  */
@@ -68,6 +68,11 @@ function wrapToolCalls(server: McpServer, context: ToolContext, limiter?: ToolCa
     return register(name, config as never, guarded as never);
   };
   server.registerTool = wrapped as typeof server.registerTool;
+  // The older `tool()` registers without going through `registerTool`, so it would skip the
+  // limits and the audit line. Refuse it rather than let a module use it by mistake.
+  server.tool = () => {
+    throw new Error('Register tools with registerTool, so calls are rate limited and audited');
+  };
 
   const audit = (tool: string, started: number, result: unknown, forced?: 'internal') => {
     const { errorClass, details } = annotationOf(result);

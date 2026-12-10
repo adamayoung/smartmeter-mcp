@@ -90,11 +90,14 @@ describe('Glowmarkt provider', () => {
     expect(fake.state.calls.filter((c) => c.path === 'auth')).toHaveLength(2);
   });
 
-  it('gives up with an auth error when a fresh token is rejected too', async () => {
+  it("doesn't blame the password when a fresh token is rejected too", async () => {
     const { fake, provider } = setup();
     fake.state.revoke = 5;
     const error: unknown = await provider.listMeters().catch((e: unknown) => e);
-    expect(isProviderError(error, 'auth')).toBe(true);
+    expect(isProviderError(error, 'upstream')).toBe(true);
+    fake.state.revoke = 5;
+    const stale: unknown = await provider.getDataStatus(ELEC).catch((e: unknown) => e);
+    expect(isProviderError(stale, 'not_found')).toBe(true);
   });
 
   it('treats an unexpected response shape as upstream trouble', async () => {
