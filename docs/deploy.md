@@ -104,7 +104,8 @@ CUSTOM_DOMAIN=smartmeter.example.com PLAN_ID=... ./infra/setup.sh   # switches P
 
 ## Rotating the token key
 
-`ROTATE=1 PLAN_ID=... ./infra/setup.sh` writes a new key and restarts the app. Every OAuth client
+`ROTATE=1 PLAN_ID=... ./infra/setup.sh` writes a new key, asks App Service to fetch Key Vault
+references again (it caches them for up to 24 hours) and restarts the app. Every OAuth client
 has to sign in again.
 
 ## Logs

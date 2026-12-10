@@ -133,6 +133,9 @@ if [[ "${ROTATE:-}" == "1" ]] || ! az keyvault secret show --vault-name "$KEY_VA
   retry az keyvault secret set --vault-name "$KEY_VAULT_NAME" --name "$SECRET_NAME" \
     --file "$TMP" --encoding utf-8 --content-type "base64 AES-256 key" -o none
   rm -f "$TMP"
+  # App Service caches Key Vault references for up to 24 hours and a plain restart may keep the
+  # cached value, so ask it to fetch them again before restarting.
+  retry az rest --method post -o none --url "https://management.azure.com/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Web/sites/$APP_NAME/config/configreferences/appsettings/refresh?api-version=2022-03-01"
   az webapp restart -g "$RESOURCE_GROUP" -n "$APP_NAME" -o none
 else
   echo "==> $SECRET_NAME already exists (ROTATE=1 to replace it; that signs everyone out)"
