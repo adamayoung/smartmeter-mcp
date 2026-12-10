@@ -43,6 +43,12 @@ npm run build        # tsc -> dist/ (src only)
 - The app and its workflow (`ci.yml`, `Dockerfile`) and the infra side (`deploy.yml`, `infra/`,
   `docs/deploy.md`) are kept apart: an app change shouldn't need an infra change, and the other
   way round. If one does, say so in the PR.
+- The app runs on an App Service plan shared with the other MCP servers (`asp-mcp-uksouth` in
+  `rg-mcp-shared`). The plan belongs to the `adamayoung/mcp-platform` repo: change its size or
+  settings there, never here. Everything else this app uses is in its own resource group.
+- Deploy only swaps the container image. The plan is set by `PLAN_ID` when an Owner runs
+  `infra/setup.sh`. Moving to a plan made in another resource group means recreating the web app:
+  read the `mcp-platform` README first.
 - After a deploy that changes tool behaviour, live-test the tools against the deployed server.
 
 ## Non-negotiable rules
