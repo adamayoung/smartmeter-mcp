@@ -450,6 +450,8 @@ describe('OAuth tokens', () => {
     const replay = await refresh(res.body.refresh_token);
     expect(replay.status).toBe(400);
     expect(replay.body.error).toBe('invalid_grant');
+    // A spent token is refused before the source is asked to sign in again.
+    expect(verifier.calls).toBe(2);
     expect((await refresh(rotated.body.refresh_token)).status).toBe(200);
   });
 

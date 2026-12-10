@@ -205,6 +205,20 @@ describe('Glowmarkt cost readings before data arrives', () => {
     expect(series.missingIntervals).toBe(1);
   });
 
+  it("says cost hasn't arrived, not that the meter has no data, when only energy has data", async () => {
+    const { fake, provider, readingCalls } = setup();
+    fake.state.lastTsFor[ELEC_COST] = 0;
+    const error = await failure(
+      provider.getReadings(
+        METER,
+        query({ metric: 'cost', from: at('2026-04-07'), to: at('2026-04-09') }),
+      ),
+    );
+    expect(isProviderError(error, 'not_supported')).toBe(true);
+    expect((error as Error).message).toContain('metric "energy"');
+    expect(readingCalls()).toHaveLength(0);
+  });
+
   it('reports no data, not zero, when the energy resource has none yet', async () => {
     const { fake, provider, readingCalls } = setup();
     fake.state.missingFor[ELEC_COST] = 'zeros';
@@ -279,12 +293,35 @@ describe('Glowmarkt data status, tariff and meter reads', () => {
   });
 
   it("reports meter reads as not supported without a CAD, and doesn't call it an auth failure", async () => {
-    for (const status of [401, 403, 404, 500]) {
+    for (const status of [401, 403, 404]) {
       const { fake, provider } = setup();
       fake.state.meterread = status;
       const error = await failure(provider.getMeterReads?.(METER) ?? Promise.resolve());
       expect(isProviderError(error, 'not_supported'), String(status)).toBe(true);
     }
+  });
+
+  it('reports a source outage on meter reads as upstream, not as missing hardware', async () => {
+    for (const status of [429, 500, 503]) {
+      const { fake, provider } = setup();
+      fake.state.meterread = status;
+      const error = await failure(provider.getMeterReads?.(METER) ?? Promise.resolve());
+      expect(isProviderError(error, 'upstream'), String(status)).toBe(true);
+    }
+  });
+
+  it('skips meter reads with timestamps it cannot read, and reads ISO ones', async () => {
+    const { fake, provider } = setup();
+    fake.state.meterread = [
+      ['not a time', 1] as unknown as [number, number],
+      ['2026-04-01T00:00:00', 12_000] as unknown as [number, number],
+      [1_775_000_000, 12_345.6],
+    ];
+    const reads = await provider.getMeterReads?.(METER);
+    expect(reads?.map((r) => r.at)).toEqual([
+      '2026-04-01T00:00:00.000Z',
+      new Date(1_775_000_000_000).toISOString(),
+    ]);
   });
 
   it('returns meter reads newest first when there is a CAD', async () => {

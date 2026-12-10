@@ -52,6 +52,31 @@ describe('data tools', () => {
   });
 });
 
+describe.each(['get_data_status', 'get_tariff', 'get_meter_reads'])('%s input', (name) => {
+  it('refuses a meterId that is not one list_meters returned, without calling the source', async () => {
+    const { client, fake, reportAuthFailure } = await connect();
+    const result = await client.callTool({ name, arguments: { meterId: '../virtualentity' } });
+    expect(result.isError).toBe(true);
+    expect(text(result.content)).toContain('list_meters');
+    expect(reportAuthFailure).not.toHaveBeenCalled();
+    expect(fake.state.calls.filter((call) => call.path !== 'auth')).toHaveLength(0);
+  });
+
+  it('rejects malformed arguments before calling the source', async () => {
+    const { client, fake } = await connect();
+    const result = await client.callTool({ name, arguments: { meterId: 42, history: 'yes' } });
+    expect(result.isError).toBe(true);
+    expect(fake.state.calls).toHaveLength(0);
+  });
+});
+
+describe('tool registration', () => {
+  it("refuses the SDK's older tool(), which would skip limits and audit", async () => {
+    const { server } = await connect();
+    expect(() => server.tool('sneaky', () => ({ content: [] }))).toThrow(/registerTool/);
+  });
+});
+
 describe('get_readings', () => {
   it('returns daily kWh and audits only coarse facts', async () => {
     const { client, lines } = await connect();

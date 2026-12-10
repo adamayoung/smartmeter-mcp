@@ -83,9 +83,16 @@ export class GlowmarktClient {
   async get(path: string, query?: Record<string, string>): Promise<unknown> {
     const res = await this.#getWithRetry(path, query);
     if (res.status === 401) {
+      // This 401 came back on a token from a sign-in that just worked (a wrong password throws
+      // `auth` from `signIn`), so it isn't about the password: don't feed the failed-auth
+      // limiter or tell the user to reconnect. For a resource it's most likely an id this
+      // account can't see.
       await res.body?.cancel();
-      this.#sessions.invalidate(this.#credentials);
-      throw new ProviderError('auth', 'Glowmarkt rejected the session');
+      this.#logger.info('glowmarkt refused after a fresh sign-in', { path: pathLabel(path) });
+      if (path.startsWith('resource/')) {
+        throw new ProviderError('not_found', 'That meter was not found.');
+      }
+      throw new ProviderError('upstream', 'Glowmarkt refused the request after signing in again');
     }
     if (res.status === 404) {
       await res.body?.cancel();
