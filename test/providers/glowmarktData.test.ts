@@ -187,6 +187,29 @@ describe('Glowmarkt readings', () => {
 });
 
 describe('Glowmarkt cost readings before data arrives', () => {
+  it('counts cost as missing before the first energy reading, where cost reports zeros', async () => {
+    const { fake, provider, readingCalls } = setup();
+    fake.state.missingFor[ELEC_COST] = 'zeros';
+    fake.state.firstTs = Date.parse('2026-04-08T23:00:00Z') / 1000;
+    const series = await provider.getReadings(
+      METER,
+      query({
+        metric: 'cost',
+        interval: 'hour',
+        from: new Date('2026-04-08T21:00:00Z'),
+        to: new Date('2026-04-09T00:00:00Z'),
+      }),
+    );
+    expect(series.points.map((p) => p.value)).toEqual([null, null, 12]);
+    expect(series.total).toBe(12);
+    expect(series.missingIntervals).toBe(2);
+    expect(
+      readingCalls()
+        .map((c) => c.path)
+        .sort(),
+    ).toEqual([`resource/${ELEC}/readings`, `resource/${ELEC_COST}/readings`]);
+  });
+
   it("bounds cost by the energy resource's latest reading, as cost reports zeros", async () => {
     const { fake, provider } = setup();
     fake.state.missingFor[ELEC_COST] = 'zeros';
