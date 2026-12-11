@@ -190,37 +190,26 @@ export class GlowmarktProvider implements EnergyProvider {
     const known = latest.filter((at): at is number => typeof at === 'number');
     const lastReadingAt = noData || known.length === 0 ? undefined : Math.min(...known);
 
-    const samples = new Map<number, number | null>();
-    let unit: string | undefined;
     // Nothing after the latest reading can have data, so don't ask for it.
     const chunks = noData
       ? []
       : chunkRange(plan.fetchFrom, plan.fetchTo, maxSpan).filter(
           (chunk) => lastReadingAt === undefined || chunk.start <= lastReadingAt,
         );
-    await inBatches(chunks, 4, async (chunk) => {
-      const body = await this.#client.get(`resource/${resourceId}/readings`, {
-        period,
-        function: 'sum',
-        from: glowmarktTime(chunk.start),
-        // Glowmarkt's `to` looks inclusive; stop just short of the next chunk.
-        to: glowmarktTime(chunk.end - 1000),
-        offset: '0',
-        nulls: '1',
-      });
-      const parsed = Readings.safeParse(body);
-      if (!parsed.success) throw shapeError('readings', parsed.error);
-      unit ??= parsed.data.units;
-      for (const [rawTs, rawValue] of parsed.data.data) {
-        const ms = toMs(rawTs);
-        if (ms === undefined) continue;
-        const at = Math.floor(ms / plan.stepMs) * plan.stepMs;
-        if (at < chunk.start || at >= chunk.end) continue;
-        const value = toNumber(rawValue);
-        // Keep a real value over a null if a timestamp appears twice.
-        if (value !== null || !samples.has(at)) samples.set(at, value);
+    const fetch = (id: string) => this.#readings(id, chunks, period, plan.stepMs);
+    let samples: Map<number, number | null>;
+    let unit: string | undefined;
+    if (resourceId === energyId) {
+      ({ samples, unit } = await fetch(energyId));
+    } else {
+      // Cost reads 0, not null, where nothing has arrived (before the first reading too), so a
+      // cost interval only counts where the energy interval has data.
+      const [cost, energy] = await Promise.all([fetch(resourceId), fetch(energyId)]);
+      ({ samples, unit } = cost);
+      for (const at of samples.keys()) {
+        if (energy.samples.get(at) == null) samples.set(at, null);
       }
-    });
+    }
 
     return aggregate(plan, samples, {
       unit: unit ?? (query.metric === 'cost' ? 'pence' : 'kWh'),
@@ -302,6 +291,41 @@ export class GlowmarktProvider implements EnergyProvider {
       );
     }
     return reads.sort((a, b) => b.at.localeCompare(a.at));
+  }
+
+  /** Readings for the given chunks, keyed by interval start (UTC ms). */
+  async #readings(
+    resourceId: string,
+    chunks: { start: number; end: number }[],
+    period: 'PT30M' | 'PT1H',
+    stepMs: number,
+  ): Promise<{ samples: Map<number, number | null>; unit: string | undefined }> {
+    const samples = new Map<number, number | null>();
+    let unit: string | undefined;
+    await inBatches(chunks, 4, async (chunk) => {
+      const body = await this.#client.get(`resource/${resourceId}/readings`, {
+        period,
+        function: 'sum',
+        from: glowmarktTime(chunk.start),
+        // Glowmarkt's `to` is inclusive; stop just short of the next chunk.
+        to: glowmarktTime(chunk.end - 1000),
+        offset: '0',
+        nulls: '1',
+      });
+      const parsed = Readings.safeParse(body);
+      if (!parsed.success) throw shapeError('readings', parsed.error);
+      unit ??= parsed.data.units;
+      for (const [rawTs, rawValue] of parsed.data.data) {
+        const ms = toMs(rawTs);
+        if (ms === undefined) continue;
+        const at = Math.floor(ms / stepMs) * stepMs;
+        if (at < chunk.start || at >= chunk.end) continue;
+        const value = toNumber(rawValue);
+        // Keep a real value over a null if a timestamp appears twice.
+        if (value !== null || !samples.has(at)) samples.set(at, value);
+      }
+    });
+    return { samples, unit };
   }
 
   /** first-time / last-time as epoch ms, or undefined when Glowmarkt has no data yet. */
