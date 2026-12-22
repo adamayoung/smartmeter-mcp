@@ -4,6 +4,7 @@ import {
   bucketsFor,
   DAY_MS,
   formatLocal,
+  MINUTE_MS,
   MisalignedZoneError,
 } from './time.js';
 import {
@@ -17,6 +18,9 @@ import {
 export const MAX_POINTS = 1000;
 /** Longest range one call covers, so a call makes a bounded number of upstream requests. */
 export const MAX_SPAN_DAYS = 731;
+
+/** Smart meters record half hours; `lastReadingAt` is the start of the latest one. */
+const SOURCE_STEP_MS = 30 * MINUTE_MS;
 
 /** The buckets a query needs and the UTC range of source intervals to fetch for them. */
 export interface ReadingPlan {
@@ -103,6 +107,9 @@ export function chunkRange(from: number, to: number, maxMs: number): Bucket[] {
  * Sum source intervals into the plan's buckets. `samples` maps interval start (UTC ms) to its
  * value; an absent or null sample, or one after `lastReadingAt` (sources may report zero for data
  * that hasn't arrived), counts as missing. Intervals after `now` are neither data nor missing.
+ *
+ * The source records half hours, so when it sums them into hours the latest hour can hold only its
+ * first half. That hour keeps its value but counts as missing too, so it doesn't look complete.
  */
 export function aggregate(
   plan: ReadingPlan,
@@ -129,6 +136,8 @@ export function aggregate(
         missing += 1;
       } else {
         sum = (sum ?? 0) + value;
+        const lastHalfHour = at + stepMs - SOURCE_STEP_MS;
+        if (lastAt !== undefined && lastAt < lastHalfHour && lastHalfHour < plan.now) missing += 1;
       }
     }
     const point: ReadingPoint = {

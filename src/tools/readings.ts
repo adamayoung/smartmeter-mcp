@@ -25,7 +25,7 @@ export const readingTools: ToolModule = {
           'half_hour, hour, day, week (Monday start) or month buckets in the given time zone. ' +
           'The range is widened to whole buckets; each point has its bucket start and a value, ' +
           'null when no data has arrived. missingIntervals counts half hours or hours with no ' +
-          'data yet: smart meter data usually lags by a day or more (gas often longer), so ' +
+          'data yet or only part of it, so a value with missingIntervals is a partial sum: smart meter data usually lags by a day or more (gas often longer), so ' +
           'treat missing data as "not arrived", not zero. Cost excludes the standing charge. ' +
           'At most 1000 points and about 2 years per call.',
         inputSchema: {

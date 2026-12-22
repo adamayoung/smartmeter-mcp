@@ -166,36 +166,30 @@ export class GlowmarktProvider implements EnergyProvider {
     const maxSpan = period === 'PT30M' ? 10 * DAY_MS : 30 * DAY_MS;
     // Cost can't arrive before energy, and Glowmarkt fills a cost series with zeros (not nulls)
     // where there's no data, so bound cost readings by the energy resource's latest reading too.
+    // If last-time fails, so does the call: without it zeros for data that hasn't arrived, or half
+    // an hour's data, would look like real readings.
     const latest = await Promise.all(
-      [...new Set([resourceId, energyId])].map((id) =>
-        this.#timestamp(id, 'last-time', 'lastTs').then(
-          (at) => at ?? null,
-          (error: unknown) => {
-            if (error instanceof ProviderError && error.kind === 'auth') throw error;
-            return undefined;
-          },
-        ),
-      ),
+      [...new Set([resourceId, energyId])].map((id) => this.#timestamp(id, 'last-time', 'lastTs')),
     );
-    // null: the source says there's no data at all; undefined: last-time failed, so unknown.
-    const [resourceLatest, energyLatest = resourceLatest] = latest;
-    if (resourceLatest === null && energyLatest !== null && resourceId !== energyId) {
+    // undefined: the source has no data at all.
+    const [resourceLatest, energyLatest] = latest;
+    if (resourceLatest === undefined && energyLatest !== undefined) {
       // Energy has data but cost doesn't yet. Reading cost anyway would show zeros as real.
       throw new ProviderError(
         'not_supported',
         'No cost data has arrived for this meter yet. Use metric "energy" (kWh) instead.',
       );
     }
-    const noData = latest.includes(null);
-    const known = latest.filter((at): at is number => typeof at === 'number');
-    const lastReadingAt = noData || known.length === 0 ? undefined : Math.min(...known);
+    const known = latest.filter((at) => at !== undefined);
+    const lastReadingAt = known.length < latest.length ? undefined : Math.min(...known);
 
     // Nothing after the latest reading can have data, so don't ask for it.
-    const chunks = noData
-      ? []
-      : chunkRange(plan.fetchFrom, plan.fetchTo, maxSpan).filter(
-          (chunk) => lastReadingAt === undefined || chunk.start <= lastReadingAt,
-        );
+    const chunks =
+      lastReadingAt === undefined
+        ? []
+        : chunkRange(plan.fetchFrom, plan.fetchTo, maxSpan).filter(
+            (chunk) => chunk.start <= lastReadingAt,
+          );
     const fetch = (id: string) => this.#readings(id, chunks, period, plan.stepMs);
     let samples: Map<number, number | null>;
     let unit: string | undefined;

@@ -31,7 +31,10 @@ export interface ReadingPoint {
   start: string;
   /** Sum over the bucket, or null when no data has arrived for any of it. */
   value: number | null;
-  /** Source intervals in the bucket (up to now) with no data yet. Left out when none. */
+  /**
+   * Source intervals in the bucket (up to now) with no data yet, or only part of it (the latest
+   * hour when just its first half has arrived; `value` includes that half). Left out when none.
+   */
   missingIntervals?: number;
 }
 

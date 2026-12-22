@@ -12,13 +12,13 @@ const LONDON = 'Europe/London';
 const NOW = Date.parse('2026-04-10T12:00:00Z');
 const METER = `${ELEC}.${ELEC_COST}`;
 
-function setup() {
-  const fake = fakeGlowmarkt({ now: () => NOW });
+function setup(now = NOW) {
+  const fake = fakeGlowmarkt({ now: () => now });
   const lines: string[] = [];
   const provider = glowmarktFactory({
     sessions: new GlowmarktSessions(),
     retryDelayMs: 0,
-    now: () => NOW,
+    now: () => now,
   }).create(new SourceCredentials('glowmarkt', USERNAME, PASSWORD), {
     fetch: fake.fetch,
     logger: createLogger({ level: 'debug', sink: (line) => lines.push(line) }),
@@ -75,14 +75,56 @@ describe('Glowmarkt readings', () => {
         query({ from: at('2026-04-08'), to: at('2026-04-11') }),
       );
       // Latest reading 00:00 UTC on the 9th (01:00 BST): the 8th is whole, the 9th has its
-      // first two hours, and the 10th has nothing yet. Hours after now aren't missing.
+      // first hour and half of its second, and the 10th has nothing yet. Hours after now aren't missing.
       expect(series.points, missing).toEqual([
         { start: '2026-04-08T00:00:00+01:00', value: 12 },
-        { start: '2026-04-09T00:00:00+01:00', value: 1, missingIntervals: 22 },
+        { start: '2026-04-09T00:00:00+01:00', value: 0.75, missingIntervals: 23 },
         { start: '2026-04-10T00:00:00+01:00', value: null, missingIntervals: 13 },
       ]);
-      expect(series.total).toBe(13);
-      expect(series.missingIntervals).toBe(35);
+      expect(series.total).toBe(12.75);
+      expect(series.missingIntervals).toBe(36);
+    }
+  });
+
+  it('flags the latest hour when only its first half has arrived', async () => {
+    const { fake, provider } = setup();
+    const range = { from: at('2026-04-08T23:00'), to: at('2026-04-09T02:00') };
+    const latestHour = async () =>
+      (await provider.getReadings(METER, query({ ...range, interval: 'hour' }))).points.at(-1);
+    const start = '2026-04-09T01:00:00+01:00';
+    expect(await latestHour()).toEqual({ start, value: 0.25, missingIntervals: 1 });
+
+    fake.state.lastTs += 1800;
+    expect(await latestHour()).toEqual({ start, value: 0.5 });
+  });
+
+  it("doesn't count a half hour that hasn't started yet as missing", async () => {
+    const { fake, provider } = setup(Date.parse('2026-04-10T12:20:00Z'));
+    fake.state.lastTs = Date.parse('2026-04-10T12:00:00Z') / 1000;
+    const series = await provider.getReadings(
+      METER,
+      query({ from: at('2026-04-10T13:00'), to: at('2026-04-10T14:00'), interval: 'hour' }),
+    );
+    expect(series.points).toEqual([{ start: '2026-04-10T13:00:00+01:00', value: 0.25 }]);
+  });
+
+  it("fails rather than show zeros when it can't tell where the data ends", async () => {
+    const cases = [
+      ['energy', ELEC],
+      ['cost', ELEC],
+      ['cost', ELEC_COST],
+    ] as const;
+    for (const [metric, resource] of cases) {
+      const { fake, provider } = setup();
+      fake.state.missing = 'zeros';
+      fake.state.failLastTime = [resource];
+      const error = await failure(
+        provider.getReadings(
+          METER,
+          query({ metric, from: at('2026-04-08'), to: at('2026-04-11') }),
+        ),
+      );
+      expect(isProviderError(error, 'upstream'), `${metric} ${resource}`).toBe(true);
     }
   });
 
@@ -225,7 +267,8 @@ describe('Glowmarkt cost readings before data arrives', () => {
     );
     expect(series.lastReadingAt).toBe('2026-04-09T00:00:00.000Z');
     expect(series.points.map((p) => p.value)).toEqual([12, 12, 12, null]);
-    expect(series.missingIntervals).toBe(1);
+    // The latest energy reading is the first half of 00:00Z, so that hour counts as partial.
+    expect(series.missingIntervals).toBe(2);
   });
 
   it("says cost hasn't arrived, not that the meter has no data, when only energy has data", async () => {

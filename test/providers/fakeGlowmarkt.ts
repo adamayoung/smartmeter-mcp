@@ -49,6 +49,8 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
     missingFor: {} as Record<string, 'nulls' | 'zeros' | 'omit'>,
     /** Report reading timestamps in milliseconds instead of seconds. */
     msTimestamps: false,
+    /** Make every last-time call for these resources answer 503. */
+    failLastTime: [] as string[],
     /** Make the next N readings calls answer 503. */
     failReadings: 0,
     /** Glowmarkt's answer to meterread: reads, or an error status (no CAD). */
@@ -157,6 +159,9 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
       case 'first-time':
         return Promise.resolve(json(200, { status: 'OK', data: { firstTs: state.firstTs } }));
       case 'last-time':
+        if (state.failLastTime.includes(resourceId)) {
+          return Promise.resolve(json(503, { error: 'busy' }));
+        }
         return Promise.resolve(
           json(200, {
             status: 'OK',
@@ -200,8 +205,13 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
     const missing = state.missingFor[resourceId] ?? state.missing;
     const data: [number, number | null][] = [];
     for (let at = from; at <= to; at += step) {
-      const arrived = at <= lastTs * 1000 && at >= state.firstTs * 1000;
-      const value = (perHalfHour * step) / 1_800_000;
+      // An hour sums whichever of its half hours have arrived, like the real API.
+      let halfHours = 0;
+      for (let half = at; half < at + step; half += 1_800_000) {
+        if (half <= lastTs * 1000 && half >= state.firstTs * 1000) halfHours += 1;
+      }
+      const arrived = halfHours > 0;
+      const value = perHalfHour * halfHours;
       if (!arrived && missing === 'omit') continue;
       const ts = state.msTimestamps ? at : at / 1000;
       data.push([ts, arrived ? value : missing === 'zeros' ? 0 : null]);

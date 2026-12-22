@@ -24,7 +24,8 @@ Notes on the data:
   time zone, so days, weeks (Monday start) and months follow local midnight through clock
   changes. A call returns at most 1000 points and covers at most 731 days.
 - Smart meter data arrives late (often a day or more, gas later). Intervals with no data are
-  `null` and counted in `missingIntervals`, never reported as zero.
+  `null` and counted in `missingIntervals`, never reported as zero. A value with
+  `missingIntervals` is a partial sum.
 - Tariffs are what the meter records. The source doesn't state units; rates are taken as pence
   per kWh and standing charges as pence per day, and whether VAT is included is unknown.
 

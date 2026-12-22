@@ -103,7 +103,9 @@ Shared, source-independent code turns a request into buckets:
 2. The provider fetches UTC samples at that base step, in chunks (`chunkRange`).
 3. `aggregate` sums samples into local buckets. A bucket with no samples is `null`; samples that
    should exist but don't are counted in `missingIntervals`. Anything after the source's latest
-   reading is missing, never zero.
+   reading is missing, never zero. An hour with only its first half in (the latest reading is on the hour)
+   keeps its partial value and is counted in `missingIntervals`. If the source can't say when its
+   latest reading is, the call fails instead of guessing.
 
 Fetching at a fixed fine step and bucketing locally is deliberate: a single UTC offset per request
 (what most energy APIs offer) puts day boundaries in the wrong place for half the year.
