@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { inspect } from 'node:util';
 import type { SourceId } from '../providers/sources.js';
 
@@ -42,6 +43,20 @@ export class SourceCredentials {
   /** `source:username`, lower-cased: the form the allow-list and per-account limits use. */
   get accountKey(): string {
     return accountKey(this.#source, this.#username);
+  }
+
+  /**
+   * A keyed hash of source, username and password: tells one set of credentials from another in
+   * server memory without holding them. Useless without the key, so keep that secret.
+   */
+  fingerprint(key: Buffer): string {
+    return createHmac('sha256', key)
+      .update(this.#source)
+      .update('\0')
+      .update(this.#username.trim().toLowerCase())
+      .update('\0')
+      .update(this.#password)
+      .digest('base64url');
   }
 
   toJSON(): Record<string, string> {

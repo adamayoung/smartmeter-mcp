@@ -1,7 +1,10 @@
+import { randomBytes } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { CallerClient } from '../audit/audit.js';
 import type { Logger } from '../util/logger.js';
 import { auditAuth } from '../audit/audit.js';
+import type { CredentialVerifier } from '../oauth/verify.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { DEFAULT_SOURCE } from '../providers/sources.js';
 import { parseBasicAuthorization, SourceCredentials } from './credentials.js';
@@ -37,13 +40,40 @@ export interface McpAuthOptions {
   registry: ProviderRegistry;
   /** True if this account may use the server (the ALLOWED_USERS check). */
   isAllowed: (credentials: SourceCredentials) => boolean;
+  /** Checks a Basic password with its source before anything else runs. */
+  verifier: CredentialVerifier;
   logger: Logger;
   bearer?: BearerAuth;
 }
 
 /** Key used for rate limiting. `trust proxy` decides whether X-Forwarded-For is honoured. */
 export function clientKey(req: Request): string {
-  return stripPort(req.ip ?? req.socket.remoteAddress ?? 'unknown');
+  return networkOf(stripPort(req.ip ?? req.socket.remoteAddress ?? 'unknown'));
+}
+
+/**
+ * The part of an address one caller can't easily change. IPv4 is used whole. An IPv6 subscriber
+ * gets a whole block (commonly a /56) and can use any address in it, so limits apply to the /56.
+ * IPv4-mapped addresses (`::ffff:192.0.2.1`) count as the IPv4 address they hold.
+ */
+export function networkOf(address: string): string {
+  const bare = address.split('%')[0] ?? address;
+  if (!isIPv6(bare)) return address;
+  // URL parsing gives the canonical form: lower case, no leading zeros, no dotted IPv4 tail.
+  const canonical = new URL(`http://[${bare}]`).hostname.slice(1, -1);
+  const [head = '', tail] = canonical.split('::');
+  const left = head === '' ? [] : head.split(':');
+  const right = tail === undefined || tail === '' ? [] : tail.split(':');
+  const groups = [
+    ...left,
+    ...Array<string>(8 - left.length - right.length).fill('0'),
+    ...right,
+  ].map((group) => parseInt(group, 16));
+  const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0] = groups;
+  if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && f === 0xffff) {
+    return [g >> 8, g & 0xff, h >> 8, h & 0xff].join('.');
+  }
+  return `${[a, b, c, d & 0xff00].map((group) => group.toString(16)).join(':')}::/56`;
 }
 
 /**
@@ -63,9 +93,14 @@ export function stripPort(address: string): string {
  * that send headers; the source defaults to glowmarkt) or, when OAuth is on, from a bearer access
  * token this server issued (Claude.ai, Desktop, mobile), whose sealed source wins. Runs before the
  * body is parsed, so unauthenticated requests cost almost nothing.
+ *
+ * A Basic password is checked with the source here (reusing a recent session), so a caller who
+ * only knows a username never gets as far as that account's tool call limits.
  */
 export function mcpAuth(options: McpAuthOptions): RequestHandler {
-  const { limiter, registry, isAllowed, logger, bearer } = options;
+  const { limiter, registry, isAllowed, verifier, logger, bearer } = options;
+  // Tells guesses in progress apart; random per process, never leaves it.
+  const guessKey = randomBytes(32);
 
   const challenge = (res: Response, error?: string) => {
     if (bearer === undefined) {
@@ -80,7 +115,13 @@ export function mcpAuth(options: McpAuthOptions): RequestHandler {
     sendJsonRpcError(res, 401, -32001, 'Authentication required');
   };
 
-  return (req: Request, res: Response, next: NextFunction) => {
+  const rateLimited = (res: Response, key: string, retryAfterMs: number) => {
+    logger.warn('auth rate limited', { ip: key });
+    res.setHeader('Retry-After', String(Math.ceil(retryAfterMs / 1000)));
+    sendJsonRpcError(res, 429, -32029, 'Too many failed authentication attempts');
+  };
+
+  return async (req: Request, res: Response, next: NextFunction) => {
     const key = clientKey(req);
     const header = req.headers.authorization;
 
@@ -114,9 +155,7 @@ export function mcpAuth(options: McpAuthOptions): RequestHandler {
 
     const retryAfterMs = limiter.retryAfterMs(key);
     if (retryAfterMs > 0) {
-      logger.warn('auth rate limited', { ip: key });
-      res.setHeader('Retry-After', String(Math.ceil(retryAfterMs / 1000)));
-      sendJsonRpcError(res, 429, -32029, 'Too many failed authentication attempts');
+      rateLimited(res, key, retryAfterMs);
       return;
     }
 
@@ -144,6 +183,28 @@ export function mcpAuth(options: McpAuthOptions): RequestHandler {
       limiter.recordFailure(key);
       auditAuth(logger, 'not_allowed', { source, ip: key });
       sendJsonRpcError(res, 403, -32003, 'This account is not allowed on this server');
+      return;
+    }
+
+    const attempt = limiter.begin(key, credentials.fingerprint(guessKey));
+    if ('retryAfterMs' in attempt) {
+      rateLimited(res, key, attempt.retryAfterMs);
+      return;
+    }
+    let verdict: 'ok' | 'rejected';
+    try {
+      verdict = await verifier(credentials, { allowCached: true });
+      if (verdict === 'rejected') limiter.recordFailure(key);
+    } catch (error) {
+      logger.error('could not reach the energy source to check a password', { source, error });
+      sendJsonRpcError(res, 503, -32000, 'Could not reach the energy data service. Try again.');
+      return;
+    } finally {
+      attempt.release();
+    }
+    if (verdict === 'rejected') {
+      logger.info('auth rejected', { ip: key, reason: 'wrong_password' });
+      challenge(res);
       return;
     }
 

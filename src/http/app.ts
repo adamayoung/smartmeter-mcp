@@ -32,7 +32,7 @@ export interface AppDependencies {
   /** `fetch` the providers use. Defaults to the global one. */
   fetch?: typeof fetch;
   limiter?: FailedAuthLimiter;
-  /** Checks credentials at OAuth sign-in and refresh. Defaults to the source's own sign-in. */
+  /** Checks credentials at OAuth sign-in and refresh, and on each Basic request. Defaults to the source's own sign-in. */
   verifier?: CredentialVerifier;
   /** Clock for OAuth token expiry, injectable for tests. */
   now?: () => number;
@@ -102,6 +102,7 @@ export function createApp(config: Config, deps: AppDependencies): Express {
     });
   });
 
+  const verifier = deps.verifier ?? providerCredentialVerifier(registry, providerDeps);
   const oauth =
     config.oauth === undefined
       ? undefined
@@ -110,7 +111,7 @@ export function createApp(config: Config, deps: AppDependencies): Express {
           registry,
           isAllowed,
           limiter,
-          verifier: deps.verifier ?? providerCredentialVerifier(registry, providerDeps),
+          verifier,
           logger,
           now: deps.now,
         });
@@ -126,6 +127,7 @@ export function createApp(config: Config, deps: AppDependencies): Express {
       limiter,
       registry,
       isAllowed,
+      verifier,
       logger,
       bearer:
         oauth === undefined

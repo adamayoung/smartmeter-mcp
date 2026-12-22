@@ -68,9 +68,13 @@ The server is stateless apart from:
 | Structure           | Keyed by                              | Why                                              |
 | ------------------- | ------------------------------------- | ------------------------------------------------ |
 | `UsedTokens`        | token id                              | single-use codes and refresh tokens              |
-| `FailedAuthLimiter` | client IP                             | slows password guessing over Basic and `/login`  |
+| `FailedAuthLimiter` | client IP (IPv6: its /56)             | slows password guessing over Basic and `/login`  |
 | `ToolCallLimiter`   | hash of `source:username`             | safety net against a looping agent               |
 | `GlowmarktSessions` | HMAC of source, username and password | reuse Glowmarkt's session token, max 30 min, 100 |
+
+`FailedAuthLimiter` also counts checks in progress (`begin()`/`release()`), so parallel guesses
+can't pass the limit before the first failure lands. Requests with the same credentials (compared by
+an HMAC with a random per-process key) share one slot.
 
 All of it is lost on restart, which is fine: the worst case is one extra sign-in per caller.
 

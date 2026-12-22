@@ -26,6 +26,17 @@ describe('providerCredentialVerifier', () => {
     expect(fake.state.calls.filter((call) => call.path === 'auth')).toHaveLength(2);
   });
 
+  it('reuses a session for the same password only when allowed to', async () => {
+    const { fake, verify } = setup();
+    const creds = new SourceCredentials('glowmarkt', USERNAME, PASSWORD);
+    const cached = { allowCached: true };
+    expect(await verify(creds, cached)).toBe('ok');
+    expect(await verify(creds, cached)).toBe('ok');
+    expect(fake.state.calls.filter((call) => call.path === 'auth')).toHaveLength(1);
+    const wrong = new SourceCredentials('glowmarkt', USERNAME, 'nope');
+    expect(await verify(wrong, cached)).toBe('rejected');
+  });
+
   it('rejects a wrong password or an unknown source', async () => {
     const { verify } = setup();
     expect(await verify(new SourceCredentials('glowmarkt', USERNAME, 'nope'))).toBe('rejected');
