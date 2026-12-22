@@ -278,6 +278,50 @@ describe('OAuth sign-in', () => {
     expect(verifier.calls).toBe(1);
   });
 
+  it('allows an IPv6 loopback redirect by scheme, since CSP cannot name an IPv6 host', async () => {
+    const { app } = setup();
+    const redirect = 'http://[::1]:3118/callback';
+    const client = (await register(app, [redirect])).body.client_id as string;
+    const page = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge, { redirect_uri: redirect }));
+    expect(page.status).toBe(200);
+    expect(page.headers['content-security-policy']).toContain("form-action 'self' http:;");
+  });
+
+  it('returns a long state whole', async () => {
+    const { app } = setup();
+    const state = 's'.repeat(5000);
+    const client = (await register(app)).body.client_id as string;
+    const page = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge, { state }));
+    const login = await request(app)
+      .post('/login')
+      .type('form')
+      .send({
+        request: hiddenRequest(page.text),
+        source: 'glowmarkt',
+        username: USERNAME,
+        password: PASSWORD,
+      });
+    expect(login.status).toBe(303);
+    expect(new URL(login.headers.location as string).searchParams.get('state')).toBe(state);
+  });
+
+  it('refuses a state too long to carry, before asking for a password', async () => {
+    const { app } = setup();
+    const state = 's'.repeat(7000);
+    const client = (await register(app)).body.client_id as string;
+    const res = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge, { state }));
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.location as string);
+    expect(location.searchParams.get('error')).toBe('invalid_request');
+    expect(location.searchParams.get('state')).toBe(state);
+  });
+
   it('shows an error and counts a failure when the source rejects the password', async () => {
     const { app } = setup();
     const first = await signIn(app, USERNAME, 'wrong-pass-word-xxxx');

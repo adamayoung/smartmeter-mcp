@@ -57,6 +57,11 @@ changed password ends the session within one access-token lifetime.
 Redirect URIs are an exact allow-list: Claude's callback, loopback (any port, for Claude Code) and
 `OAUTH_REDIRECT_URIS`. `/authorize` responses carry the RFC 9207 `iss` parameter.
 
+The client's `state` comes back exactly as sent. If it's too long to fit the sealed sign-in request
+(`MAX_SEALED_LENGTH`, about 5,000 characters of `state`), `/authorize` answers `invalid_request`
+instead of cutting it. The login page's CSP lists the redirect's origin in `form-action`, except
+for `[::1]`, where it allows `http:` because CSP can't name an IPv6 host.
+
 The login page (`loginPage.ts`) shows a source picker when more than one source is registered and
 the chosen source's form (labels from its `ProviderFactory.loginForm`). "Not allowed" and "wrong
 password" show the same message.
