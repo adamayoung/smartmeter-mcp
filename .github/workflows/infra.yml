@@ -23,4 +23,6 @@ jobs:
       - name: Check shell scripts
         run: |
           bash -n infra/*.sh
-          shellcheck -S warning infra/*.sh
+          shellcheck -S warning infra/*.sh infra/test/*.sh
+      - name: Test setup.sh against fake Azure and GitHub CLIs
+        run: infra/test/setup.test.sh

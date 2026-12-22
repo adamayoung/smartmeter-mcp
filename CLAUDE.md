@@ -31,7 +31,7 @@ npm run build        # tsc -> dist/ (src only)
   Node 22 and 24, and an `image` job that builds the Dockerfile and checks `/healthz` reports
   the `GIT_SHA` revision. It never pushes.
 - `infra.yml` (`Infra`, only when `infra/**` changes): `az bicep lint/build`, `bash -n`,
-  shellcheck.
+  shellcheck, `infra/test/setup.test.sh`.
 - `deploy.yml` (`Deploy`): runs after CI passes on a push to `main` (or by hand). Builds and
   pushes `ghcr.io/adamayoung/smartmeter-mcp:<sha>` and `:latest`, swaps the web app's image via
   OIDC (its Azure identity is Website Contributor on the one web app, nothing else) and waits for
@@ -39,7 +39,8 @@ npm run build        # tsc -> dist/ (src only)
 - Infrastructure (`infra/main.bicep`, app settings, Key Vault, alerts) is never changed by CI.
   Apply it by running `infra/setup.sh` as a subscription Owner with the Azure and GitHub CLIs
   signed in (for this project, on Adam's Mac via Remote Control). It's idempotent, keeps the
-  deployed image, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`, and waits for a running Deploy.
+  deployed image, custom domain, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`, and waits for a
+  running Deploy. `infra/test/setup.test.sh` tests it against fake CLIs.
 - The app and its workflow (`ci.yml`, `Dockerfile`) and the infra side (`deploy.yml`, `infra/`,
   `docs/deploy.md`) are kept apart: an app change shouldn't need an infra change, and the other
   way round. If one does, say so in the PR.

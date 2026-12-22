@@ -50,8 +50,16 @@ waits until `/healthz` reports the new revision.
 Rolling back means re-running Deploy on an older commit. Every commit's image stays on ghcr.io.
 
 Infrastructure changes (`infra/main.bicep`) are not deployed by CI. Re-run `infra/setup.sh`;
-it keeps the image CI last deployed. Don't run it while Deploy is running (both write the web app, and
-the later write can restore stale settings); the script waits for a running Deploy to finish.
+it keeps the image CI last deployed, the custom domain, `ALLOWED_USERS` and
+`OAUTH_REDIRECT_URIS`. If it can't read one of those from the live app, it stops without changing
+the app. Setting a variable to an empty string clears it (`CUSTOM_DOMAIN= ./infra/setup.sh`).
+
+Deploy and `setup.sh` both write the web app, so the script waits for queued and running Deploys
+first. If one starts while it's working and ends up with its image replaced by the older one, the
+script re-runs that Deploy and prints its link: check that it passes.
+
+`infra/test/setup.test.sh` runs `setup.sh` against fake `az` and `gh` commands (no Azure needed);
+the Infra workflow runs it too.
 
 ## One-time setup
 
@@ -75,6 +83,7 @@ CUSTOM_DOMAIN=smartmeter.example.com \
 | `AZURE_APP_NAME`        | Actions variable        | `smartmeter-mcp-<hash>`                    |
 | `ALLOWED_USERS`         | web app setting (setup) | `source:username` entries; kept on re-runs |
 | `OAUTH_REDIRECT_URIS`   | web app setting (setup) | extra OAuth redirect URIs; kept on re-runs |
+| `CUSTOM_DOMAIN`         | `setup.sh` environment  | kept on re-runs once added to the web app  |
 
 The uptime alert is only created once the app exists (a re-run of `setup.sh`), so a fresh setup
 doesn't email about a container that hasn't been pushed yet.
@@ -104,7 +113,7 @@ CUSTOM_DOMAIN=smartmeter.example.com PLAN_ID=... ./infra/setup.sh   # switches P
 
 ## Rotating the token key
 
-`ROTATE=1 PLAN_ID=... ./infra/setup.sh` writes a new key, asks App Service to fetch Key Vault
+`ROTATE=1 PLAN_ID=... ./infra/setup.sh` keeps the live settings, writes a new key, asks App Service to fetch Key Vault
 references again (it caches them for up to 24 hours) and restarts the app. Every OAuth client
 has to sign in again.
 
