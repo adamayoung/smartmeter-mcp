@@ -47,7 +47,7 @@ Not in the spec.
 | `resource/{id}/readings`                | `get_readings`                    | `period`, `function=sum`, `from`, `to`, `offset`, `nulls=1` |
 | `resource/{id}/first-time`, `last-time` | `get_data_status`, bounding reads | `data.firstTs` / `data.lastTs`                              |
 | `resource/{id}/tariff`                  | `get_tariff`                      | via `tryGet`                                                |
-| `resource/{id}/tariff-list`             | `get_tariff` with `history`       | via `tryGet`                                                |
+| `resource/{id}/tariff-list`             | `get_tariff`                      | via `tryGet`; also fills in a `tariff` that looks flat      |
 | `resource/{id}/meterread`               | `get_meter_reads`                 | via `tryGet`; needs a Glow IHD/CAD                          |
 
 Not used: `catchup` (asks the DCC to pull fresh data; it changes state, so it's out of v1) and
@@ -80,11 +80,14 @@ Not used: `catchup` (asks the DCC to pull fresh data; it changes state, so it's 
   arrived (gas's did), so `firstReadingAt` can be `null` even when there is data.
 - **Late data.** Electricity typically lands a day or so late, gas later. A new account can take
   about a day before meters or data appear.
-- **Tariff units aren't stated.** Live values are pence: gas cost readings are exactly kWh x the
-  6.92 p/kWh tariff rate, and electricity's daily cost matches its 29.78 p/kWh rate. We report
-  pence and say so in the result's `notes`. VAT inclusion is unknown. The meter's tariff can
-  change from day to day (one account went from time of use to flat overnight).
-  Which of `tariff` / `tariff-list` answers for energy vs cost resources isn't documented, so we
+- **Tariff units aren't stated.** Live values are pence: cost readings are kWh x the recorded
+  rate. We report pence and say so in the result's `notes`. VAT inclusion is unknown.
+- **`tariff` can leave out time of use rates.** Live, for a day and night tariff, `tariff` gave
+  only the day rate (so it looked flat) while `tariff-list` had both rates and the night window,
+  with the same start date. Cost readings use both rates. So when `tariff` looks flat we also read
+  `tariff-list`, and use its entry if the start date and standing charge match and it includes the
+  flat rate. If that list can't be read, `notes` says a rate may be missing.
+- Which of `tariff` / `tariff-list` answers for energy vs cost resources isn't documented, so we
   try both resources. A `429`/`5xx` (after the retry) from either, with no tariff from the other,
   is `upstream`, not "no tariff".
 - **`meterread` refuses without a CAD.** It answers a `4xx` or returns nothing; we report

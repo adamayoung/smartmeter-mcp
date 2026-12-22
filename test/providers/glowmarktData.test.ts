@@ -352,6 +352,56 @@ describe('Glowmarkt data status, tariff and meter reads', () => {
     expect(tariffs[1]).toMatchObject({ dynamicCode: 'AGILE-X', rates: [] });
   });
 
+  describe('when the current tariff leaves out a time of use rate', () => {
+    const FROM = '2025-10-01 00:00:00';
+    const DAY = { tier: 1, rate: 20 };
+    const NIGHT = { tier: 2, rate: 10, time: '00:30-07:30' };
+    const entry = (...planDetail: object[]) => ({ plan: [{ planDetail }], from: FROM });
+    const withTariffs = (listed: unknown[]) => {
+      const { fake, provider } = setup();
+      fake.state.tariff = { [ELEC]: [entry({ rate: 20 }, { standing: 50 })] };
+      fake.state.tariffList = { [ELEC_COST]: listed };
+      return { fake, current: () => provider.getTariff(METER, { history: false }) };
+    };
+
+    it('takes every rate from the recorded list', async () => {
+      const { tariffs } = await withTariffs([entry({ standing: 50 }, DAY, NIGHT)]).current();
+      expect(tariffs).toEqual([
+        {
+          effectiveFrom: '2025-10-01T00:00:00',
+          type: 'time_of_use',
+          standingChargePencePerDay: 50,
+          rates: [
+            { pencePerKwh: 20, tier: '1' },
+            { pencePerKwh: 10, tier: '2', timeWindow: '00:30-07:30' },
+          ],
+        },
+      ]);
+    });
+
+    it('keeps the current tariff when the listed one is a different tariff', async () => {
+      const different = [
+        { ...entry({ standing: 50 }, DAY, NIGHT), from: '2024-10-01 00:00:00' },
+        entry({ standing: 45 }, DAY, NIGHT),
+        entry({ standing: 50 }, { ...DAY, rate: 21 }, NIGHT),
+      ];
+      for (const listed of different) {
+        const { tariffs } = await withTariffs([listed]).current();
+        expect(tariffs.map((t) => t.type)).toEqual(['flat']);
+      }
+    });
+
+    it('still answers when the list fails, and says a rate may be missing', async () => {
+      const { fake, current } = withTariffs([]);
+      const plain = await current();
+      expect(plain.notes.join(' ')).not.toMatch(/may be missing/);
+      fake.state.tariffStatus = { [`${ELEC_COST}/tariff-list`]: 503 };
+      const { tariffs, notes } = await current();
+      expect(tariffs).toHaveLength(1);
+      expect(notes.join(' ')).toMatch(/may be missing/);
+    });
+  });
+
   it('says when no tariff is recorded', async () => {
     const { provider } = setup();
     const error = await failure(provider.getTariff(GAS, { history: true }));
