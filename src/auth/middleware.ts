@@ -182,7 +182,8 @@ export function mcpAuth(options: McpAuthOptions): RequestHandler {
     if (!isAllowed(credentials)) {
       limiter.recordFailure(key);
       auditAuth(logger, 'not_allowed', { source, ip: key });
-      sendJsonRpcError(res, 403, -32003, 'This account is not allowed on this server');
+      // The same answer as a wrong password, so it doesn't reveal which accounts are allowed.
+      challenge(res);
       return;
     }
 

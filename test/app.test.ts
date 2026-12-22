@@ -157,7 +157,33 @@ describe('HTTP app', () => {
       .set(MCP_HEADERS)
       .set('Authorization', basic('someone@else.com', PASSWORD))
       .send(initialize);
-    expect(denied.status).toBe(403);
+    expect(denied.status).toBe(401);
+  });
+
+  it('answers an account off the allow-list exactly like a wrong password', async () => {
+    const checked: string[] = [];
+    const { app, lines } = setup({ ALLOWED_USERS: `glowmarkt:${USERNAME}` }, (credentials) => {
+      checked.push(credentials.username);
+      return Promise.resolve('rejected');
+    });
+    const post = (user: string) =>
+      request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', basic(user, 'wrong-pass-word'))
+        .send(initialize);
+    const wrong = await post(USERNAME);
+    const denied = await post('someone@else.com');
+    expect(denied.status).toBe(401);
+    expect(denied.status).toBe(wrong.status);
+    expect(denied.body).toEqual(wrong.body);
+    const headers = (res: typeof wrong) => ({ ...res.headers, date: undefined });
+    expect(headers(denied)).toEqual(headers(wrong));
+    // Only the allowed account's password goes to the source, and both count as failures.
+    expect(checked).toEqual([USERNAME]);
+    await post('someone@else.com');
+    expect((await post(USERNAME)).status).toBe(429);
+    expect(lines.join('\n')).not.toMatch(/someone@else\.com|wrong-pass-word/);
   });
 
   it('rate limits an IP after repeated malformed credentials', async () => {
