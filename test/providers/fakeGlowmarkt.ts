@@ -55,7 +55,7 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
     failReadings: 0,
     /** Glowmarkt's answer to meterread: reads, or an error status (no CAD). */
     meterread: 403 as number | [number, number][],
-    /** Error status per resource for tariff and tariff-list, e.g. 429. */
+    /** Error status for tariff calls, by resource id or `<resource id>/<endpoint>`, e.g. 429. */
     tariffStatus: {} as Record<string, number>,
     tariff: {
       [ELEC]: [
@@ -178,7 +178,8 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
         );
       case 'tariff':
       case 'tariff-list': {
-        const status = state.tariffStatus[resourceId];
+        const status =
+          state.tariffStatus[`${resourceId}/${endpoint}`] ?? state.tariffStatus[resourceId];
         if (status !== undefined) return Promise.resolve(json(status, { error: 'refused' }));
         const tariffs = endpoint === 'tariff' ? state.tariff : state.tariffList;
         return Promise.resolve(json(200, { data: tariffs[resourceId] ?? [] }));

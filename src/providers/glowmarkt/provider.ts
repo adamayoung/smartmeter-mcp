@@ -244,11 +244,33 @@ export class GlowmarktProvider implements EnergyProvider {
   }
 
   async getTariff(meterId: string, options: { history: boolean }): Promise<TariffResult> {
+    if (options.history) {
+      return { tariffs: await this.#tariffs(meterId, 'tariff-list'), notes: TARIFF_NOTES };
+    }
+    const [current] = await this.#tariffs(meterId, 'tariff');
+    if (current?.type !== 'flat') {
+      return { tariffs: current === undefined ? [] : [current], notes: TARIFF_NOTES };
+    }
+    // `tariff` can show a time of use tariff as flat, with only its first rate. `tariff-list` has
+    // every rate, so use its version when it's clearly the same tariff.
+    try {
+      const recorded = await this.#tariffs(meterId, 'tariff-list');
+      const full = recorded.find((tariff) => isFullerVersion(tariff, current));
+      return { tariffs: [full ?? current], notes: TARIFF_NOTES };
+    } catch (error) {
+      if (!(error instanceof ProviderError) || error.kind === 'auth') throw error;
+      // No history recorded: nothing to compare. An outage: say what couldn't be checked.
+      const notes = error.kind === 'upstream' ? [...TARIFF_NOTES, UNCHECKED_NOTE] : TARIFF_NOTES;
+      return { tariffs: [current], notes };
+    }
+  }
+
+  /** Tariffs from one endpoint, newest first. Throws when there are none. */
+  async #tariffs(meterId: string, endpoint: 'tariff' | 'tariff-list'): Promise<Tariff[]> {
     const { energyId, costId } = decodeMeterId(meterId);
     // The spec ties `tariff` to energy resources and `tariff-list` to cost resources; try the
     // other one too, since which one carries data isn't documented.
-    const candidates = options.history ? [costId, energyId] : [energyId, costId];
-    const endpoint = options.history ? 'tariff-list' : 'tariff';
+    const candidates = endpoint === 'tariff-list' ? [costId, energyId] : [energyId, costId];
     let failed = false;
     for (const resourceId of candidates) {
       if (resourceId === undefined) continue;
@@ -263,8 +285,7 @@ export class GlowmarktProvider implements EnergyProvider {
         .map(parseTariff)
         .filter((tariff): tariff is Tariff => tariff !== undefined)
         .sort((a, b) => (b.effectiveFrom ?? '').localeCompare(a.effectiveFrom ?? ''));
-      if (tariffs.length === 0) continue;
-      return { tariffs: options.history ? tariffs : tariffs.slice(0, 1), notes: TARIFF_NOTES };
+      if (tariffs.length > 0) return tariffs;
     }
     if (failed) throw new ProviderError('upstream', `Glowmarkt ${endpoint} failed`);
     throw new ProviderError('not_supported', 'No tariff is recorded for this meter.');
@@ -359,6 +380,23 @@ const TARIFF_NOTES = [
   'Units are not stated by the source: rates are taken to be pence per kWh and standing ' +
     'charges pence per day. Whether VAT is included is unknown.',
 ];
+
+const UNCHECKED_NOTE =
+  "The source's list of recorded tariffs couldn't be read just now, so a cheaper or dearer rate " +
+  'at some times of day may be missing from this tariff.';
+
+/** Whether `tariff` is `flat` with more rates: same start and standing charge, and its rate. */
+function isFullerVersion(tariff: Tariff, flat: Tariff): boolean {
+  return (
+    flat.effectiveFrom !== undefined &&
+    tariff.effectiveFrom === flat.effectiveFrom &&
+    tariff.standingChargePencePerDay === flat.standingChargePencePerDay &&
+    tariff.rates.length > flat.rates.length &&
+    flat.rates.every(({ pencePerKwh }) =>
+      tariff.rates.some((rate) => rate.pencePerKwh === pencePerKwh),
+    )
+  );
+}
 
 const Value = z.union([z.number(), z.string(), z.null()]);
 const Readings = z.object({
