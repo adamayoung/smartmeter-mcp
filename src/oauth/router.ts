@@ -14,7 +14,7 @@ import type { ProviderRegistry } from '../providers/registry.js';
 import type { Logger } from '../util/logger.js';
 import { sendMessagePage, sendSignInPage } from './loginPage.js';
 import { EnergyOAuthProvider } from './provider.js';
-import { TokenSealer } from './sealer.js';
+import { MAX_SEALED_LENGTH, TokenSealer } from './sealer.js';
 import type { CredentialVerifier } from './verify.js';
 
 const RESOURCE_NAME = 'Smart meter energy data (read-only)';
@@ -38,14 +38,14 @@ export interface OAuthServerOptions {
 }
 
 const LoginForm = z.object({
-  request: z.string().min(1).max(4096),
+  request: z.string().min(1).max(MAX_SEALED_LENGTH),
   source: z.string().max(64),
   username: z.string().max(320).default(''),
   password: z.string().max(256).default(''),
 });
 
 const SourceChoice = z.object({
-  request: z.string().min(1).max(4096),
+  request: z.string().min(1).max(MAX_SEALED_LENGTH),
   source: z.string().max(64),
 });
 

@@ -10,6 +10,9 @@ const VERSION = 1;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
+/** Longest sealed token `open` accepts. Check anything sealed from caller input against it. */
+export const MAX_SEALED_LENGTH = 8192;
+
 /**
  * Seals small JSON payloads into opaque, tamper-proof tokens with AES-256-GCM.
  *
@@ -39,7 +42,7 @@ export class TokenSealer {
 
   /** The payload, or undefined if the token is malformed, forged, or of another kind. */
   open(kind: TokenKind, token: string): unknown {
-    if (token.length === 0 || token.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(token)) {
+    if (token.length === 0 || token.length > MAX_SEALED_LENGTH || !/^[A-Za-z0-9_-]+$/.test(token)) {
       return undefined;
     }
     const raw = Buffer.from(token, 'base64url');
