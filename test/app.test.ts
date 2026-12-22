@@ -1,8 +1,10 @@
+import type { AddressInfo } from 'node:net';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/http/app.js';
+import type { CredentialVerifier } from '../src/oauth/verify.js';
 import { jsonResult } from '../src/tools/result.js';
 import type { ToolModule } from '../src/tools/types.js';
 import { createLogger } from '../src/util/logger.js';
@@ -38,12 +40,15 @@ const probeTools: ToolModule = {
   },
 };
 
-function setup(env: NodeJS.ProcessEnv = {}) {
+const acceptAll: CredentialVerifier = () => Promise.resolve('ok');
+
+function setup(env: NodeJS.ProcessEnv = {}, verifier = acceptAll) {
   const lines: string[] = [];
   const logger = createLogger({ level: 'debug', sink: (line) => lines.push(line) });
   const app = createApp(loadConfig({ AUTH_FAILURE_LIMIT: '3', ...env }), {
     logger,
     toolModules: [probeTools],
+    verifier,
   });
   return { app, lines };
 }
@@ -184,6 +189,107 @@ describe('HTTP app', () => {
       .set('Authorization', AUTH)
       .send(initialize);
     expect(blocked.status).toBe(429);
+  });
+
+  /** A source that only accepts PASSWORD and answers when told to. */
+  function slowSource() {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    const checked: string[] = [];
+    const verifier: CredentialVerifier = async (credentials) => {
+      checked.push(credentials.password);
+      await opened;
+      return credentials.password === PASSWORD ? 'ok' : 'rejected';
+    };
+    return { verifier, checked, open: () => open() };
+  }
+
+  const whoami = (app: ReturnType<typeof setup>['app'], password: string) =>
+    request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', basic(USERNAME, password))
+      .send(rpc('tools/call', { name: 'whoami', arguments: {} }));
+
+  it('checks no more passwords than the limit when guesses arrive in parallel', async () => {
+    const source = slowSource();
+    const { app, lines } = setup({}, source.verifier);
+    const guesses = Array.from({ length: 20 }, (_, i) => whoami(app, `guess-${i}`).then((r) => r));
+    await vi.waitFor(() =>
+      expect(lines.filter((l) => l.includes('rate limited'))).toHaveLength(17),
+    );
+    source.open();
+    const statuses = (await Promise.all(guesses)).map((res) => res.status);
+    expect(source.checked).toHaveLength(3);
+    expect(statuses.filter((status) => status === 401)).toHaveLength(3);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(17);
+    expect((await whoami(app, PASSWORD)).status).toBe(429);
+    expect(lines.join('\n')).not.toMatch(/guess-|me@example\.com/);
+  });
+
+  it('does not free a slot when the caller hangs up before the source answers', async () => {
+    const source = slowSource();
+    const { app } = setup({}, source.verifier);
+    const server = app.listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const post = (password: string, signal?: AbortSignal) =>
+        fetch(`http://127.0.0.1:${port}/mcp`, {
+          method: 'POST',
+          headers: { Authorization: basic(USERNAME, password) },
+          signal,
+        });
+      const hangUp = new AbortController();
+      const aborted = [0, 1, 2].map((i) => post(`guess-${i}`, hangUp.signal).catch(() => 'gone'));
+      await vi.waitFor(() => expect(source.checked).toHaveLength(3));
+      hangUp.abort();
+      expect(await Promise.all(aborted)).toEqual(['gone', 'gone', 'gone']);
+      expect((await post('guess-3')).status).toBe(429);
+      expect(source.checked).toHaveLength(3);
+    } finally {
+      source.open();
+      server.close();
+    }
+  });
+
+  it('lets one client make many parallel calls with the same password', async () => {
+    const source = slowSource();
+    const { app } = setup({}, source.verifier);
+    const calls = Array.from({ length: 12 }, () => whoami(app, PASSWORD).then((r) => r));
+    await vi.waitFor(() => expect(source.checked).toHaveLength(12));
+    source.open();
+    for (const res of await Promise.all(calls)) expect(res.status).toBe(200);
+  });
+
+  it("does not let wrong passwords use up the account's tool calls", async () => {
+    const source = slowSource();
+    source.open();
+    const { app } = setup(
+      { READ_CALLS_PER_MINUTE: '2', AUTH_FAILURE_LIMIT: '100' },
+      source.verifier,
+    );
+    for (let i = 0; i < 5; i += 1) expect((await whoami(app, 'wrong')).status).toBe(401);
+    const mine = await whoami(app, PASSWORD);
+    expect(mine.body.result.structuredContent).toMatchObject({ username: USERNAME });
+  });
+
+  it('answers 503 without counting a failure when the source is unreachable', async () => {
+    const { app } = setup({}, () => Promise.reject(new Error('ETIMEDOUT')));
+    for (let i = 0; i < 5; i += 1) expect((await whoami(app, PASSWORD)).status).toBe(503);
+  });
+
+  it('limits an IPv6 network, not each of its addresses', async () => {
+    const { app } = setup({ TRUST_PROXY: '1' });
+    const from = (address: string, authorization: string) =>
+      request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('X-Forwarded-For', address)
+        .set('Authorization', authorization)
+        .send(initialize);
+    for (let i = 1; i <= 3; i += 1) await from(`[2001:db8:1:2${i}::${i}]:5000${i}`, 'Basic !!!');
+    expect((await from('[2001:db8:1:2f::9]:50009', AUTH)).status).toBe(429);
+    expect((await from('[2001:db8:1:100::9]:50009', AUTH)).status).toBe(200);
   });
 
   it('honours X-Forwarded-For only from a loopback proxy', async () => {

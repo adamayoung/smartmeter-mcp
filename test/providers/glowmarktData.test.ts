@@ -358,6 +358,25 @@ describe('Glowmarkt data status, tariff and meter reads', () => {
     expect(isProviderError(error, 'not_supported')).toBe(true);
   });
 
+  it('reports rate limiting or an outage on tariffs as upstream, not as no tariff', async () => {
+    for (const status of [429, 500, 503]) {
+      for (const history of [false, true]) {
+        const { fake, provider } = setup();
+        // One resource fails; the other answers but has no tariff.
+        fake.state.tariffStatus = { [history ? ELEC_COST : ELEC]: status };
+        const error = await failure(provider.getTariff(METER, { history }));
+        expect(isProviderError(error, 'upstream'), `${status} ${history}`).toBe(true);
+      }
+    }
+  });
+
+  it('still says there is no tariff when the source refuses with a 4xx', async () => {
+    const { fake, provider } = setup();
+    fake.state.tariffStatus = { [GAS]: 404 };
+    const error = await failure(provider.getTariff(GAS, { history: false }));
+    expect(isProviderError(error, 'not_supported')).toBe(true);
+  });
+
   it("reports meter reads as not supported without a CAD, and doesn't call it an auth failure", async () => {
     for (const status of [401, 403, 404]) {
       const { fake, provider } = setup();

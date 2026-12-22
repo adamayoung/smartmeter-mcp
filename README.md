@@ -76,7 +76,7 @@ See [`.env.example`](.env.example). The main settings:
 | `ALLOWED_HOSTS`                          | Host headers accepted on `/mcp`.                                  |
 | `OAUTH_REDIRECT_URIS`                    | Extra exact https redirect URIs (Claude's and loopback built in). |
 | `READ_CALLS_PER_MINUTE` / `_HOUR`        | Per-account tool call limits.                                     |
-| `AUTH_FAILURE_LIMIT` / `_WINDOW_SECONDS` | Failed sign-ins allowed per IP.                                   |
+| `AUTH_FAILURE_LIMIT` / `_WINDOW_SECONDS` | Failed sign-ins allowed per IP (IPv6: per /56).                   |
 | `TRUST_PROXY`                            | `loopback` or a hop count (`1` on Azure App Service).             |
 
 ## Development

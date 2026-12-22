@@ -26,6 +26,33 @@ describe('FailedAuthLimiter', () => {
     expect(instance.retryAfterMs('a')).toBe(0);
   });
 
+  it('counts checks in progress towards the limit', () => {
+    const { instance } = limiter(2);
+    instance.recordFailure('a');
+    const first = instance.begin('a');
+    expect(first).toHaveProperty('release');
+    expect(instance.begin('a')).toEqual({ retryAfterMs: 1_000 });
+    expect(instance.begin('b')).toHaveProperty('release');
+    // The check passed: its slot is free again, and releasing twice frees it only once.
+    if ('release' in first) {
+      first.release();
+      first.release();
+    }
+    expect(instance.begin('a')).toHaveProperty('release');
+    expect(instance.begin('a')).toHaveProperty('retryAfterMs');
+  });
+
+  it('shares a slot between requests with the same guess until the last one ends', () => {
+    const { instance } = limiter(1);
+    const one = instance.begin('a', 'x');
+    const two = instance.begin('a', 'x');
+    expect(two).toHaveProperty('release');
+    if ('release' in one) one.release();
+    expect(instance.begin('a', 'y')).toHaveProperty('retryAfterMs');
+    if ('release' in two) two.release();
+    expect(instance.begin('a', 'y')).toHaveProperty('release');
+  });
+
   it('tracks keys independently', () => {
     const { instance } = limiter(1);
     instance.recordFailure('a');

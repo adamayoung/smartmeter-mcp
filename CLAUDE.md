@@ -31,7 +31,7 @@ npm run build        # tsc -> dist/ (src only)
   Node 22 and 24, and an `image` job that builds the Dockerfile and checks `/healthz` reports
   the `GIT_SHA` revision. It never pushes.
 - `infra.yml` (`Infra`, only when `infra/**` changes): `az bicep lint/build`, `bash -n`,
-  shellcheck.
+  shellcheck, `infra/test/setup.test.sh`.
 - `deploy.yml` (`Deploy`): runs after CI passes on a push to `main` (or by hand). Builds and
   pushes `ghcr.io/adamayoung/smartmeter-mcp:<sha>` and `:latest`, swaps the web app's image via
   OIDC (its Azure identity is Website Contributor on the one web app, nothing else) and waits for
@@ -39,7 +39,8 @@ npm run build        # tsc -> dist/ (src only)
 - Infrastructure (`infra/main.bicep`, app settings, Key Vault, alerts) is never changed by CI.
   Apply it by running `infra/setup.sh` as a subscription Owner with the Azure and GitHub CLIs
   signed in (for this project, on Adam's Mac via Remote Control). It's idempotent, keeps the
-  deployed image, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`, and waits for a running Deploy.
+  deployed image, custom domain, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`, and waits for a
+  running Deploy. `infra/test/setup.test.sh` tests it against fake CLIs.
 - The app and its workflow (`ci.yml`, `Dockerfile`) and the infra side (`deploy.yml`, `infra/`,
   `docs/deploy.md`) are kept apart: an app change shouldn't need an infra change, and the other
   way round. If one does, say so in the PR.
@@ -64,12 +65,12 @@ npm run build        # tsc -> dist/ (src only)
      (`TokenSealer`, AAD `smartmeter-mcp/<kind>/v1`) sealed with `OAUTH_TOKEN_KEY` (Key Vault in
      prod). Codes and tokens carry `{ src, sub, pwd }`: source, username, password. No token
      store or database.
-   - Server memory is limited to: used-token ids (`UsedTokens`), the failed-auth limiter (per IP),
-     the tool call limiter (per hash of `source:username`) and `GlowmarktSessions`.
+   - Server memory is limited to: used-token ids (`UsedTokens`), the failed-auth limiter (per IP,
+     or IPv6 /56, plus checks in progress keyed by a credentials HMAC), the tool call limiter (per hash of `source:username`) and `GlowmarktSessions`.
    - `GlowmarktSessions` is the one deliberate cache keyed by account: Glowmarkt's own session
      token only (never a password), keyed by an HMAC of source, username and password (key derived
      from the OAuth key), at most 30 minutes and 100 entries. Sign-in checks (OAuth login and
-     refresh) bypass it via `verifyCredentials()`. Don't add other caches.
+     refresh) bypass it via `verifyCredentials()`; the per-request Basic check uses it. Don't add other caches.
    - Credentials reach tools only as `context.credentials` (`SourceCredentials`, redacted in JSON,
      inspect and string interpolation) and, in practice, only through `context.provider`. Read
      `.password` only where it's handed to the source.
@@ -80,7 +81,9 @@ npm run build        # tsc -> dist/ (src only)
 3. **Credentials only go to the source's own API over HTTPS.** Glowmarkt: `GLOWMARKT_BASE_URL`
    (`https://api.glowmarkt.com/api/v0-1/`), `redirect: 'error'`, every URL checked to stay under
    the base. Ids from callers are validated (`decodeMeterId`) before they go into a path.
-4. **Report source auth rejections.** A tool that gets `ProviderError('auth')` goes through
+4. **Check Basic passwords first, and report source auth rejections.** `mcpAuth` checks a Basic
+   password with the source before the MCP server is built, so only the account's owner can spend
+   its tool call limit. Any password check goes between `limiter.begin()` and `release()`. A tool that gets `ProviderError('auth')` goes through
    `runTool`, which calls `context.reportAuthFailure()`: it feeds the per-IP failed-auth limiter
    for Basic callers (only logs for bearer, since Claude's traffic shares IPs).
 5. **Tools never know the source.** Tool names and descriptions are generic (`get_readings`, not

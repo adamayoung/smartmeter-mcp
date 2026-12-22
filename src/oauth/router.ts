@@ -14,7 +14,7 @@ import type { ProviderRegistry } from '../providers/registry.js';
 import type { Logger } from '../util/logger.js';
 import { sendMessagePage, sendSignInPage } from './loginPage.js';
 import { EnergyOAuthProvider } from './provider.js';
-import { TokenSealer } from './sealer.js';
+import { MAX_SEALED_LENGTH, TokenSealer } from './sealer.js';
 import type { CredentialVerifier } from './verify.js';
 
 const RESOURCE_NAME = 'Smart meter energy data (read-only)';
@@ -38,14 +38,14 @@ export interface OAuthServerOptions {
 }
 
 const LoginForm = z.object({
-  request: z.string().min(1).max(4096),
+  request: z.string().min(1).max(MAX_SEALED_LENGTH),
   source: z.string().max(64),
   username: z.string().max(320).default(''),
   password: z.string().max(256).default(''),
 });
 
 const SourceChoice = z.object({
-  request: z.string().min(1).max(4096),
+  request: z.string().min(1).max(MAX_SEALED_LENGTH),
   source: z.string().max(64),
 });
 
@@ -238,11 +238,14 @@ function loginHandler(deps: LoginDeps): RequestHandler {
 
   return async (req: Request, res: Response) => {
     const key = clientKey(req);
-    const retryAfterMs = limiter.retryAfterMs(key);
-    if (retryAfterMs > 0) {
+    const rateLimited = (retryAfterMs: number) => {
       auditAuth(logger, 'login_rate_limited', { ip: key });
       res.setHeader('Retry-After', String(Math.ceil(retryAfterMs / 1000)));
       sendMessagePage(res, 429, 'Too many attempts', 'Wait a few minutes, then try again.');
+    };
+    const retryAfterMs = limiter.retryAfterMs(key);
+    if (retryAfterMs > 0) {
+      rateLimited(retryAfterMs);
       return;
     }
 
@@ -293,9 +296,17 @@ function loginHandler(deps: LoginDeps): RequestHandler {
       return;
     }
 
+    // Reserve the check first: failures are only recorded once the source answers, so parallel
+    // guesses would otherwise all get past the limit above.
+    const attempt = limiter.begin(key);
+    if ('retryAfterMs' in attempt) {
+      rateLimited(attempt.retryAfterMs);
+      return;
+    }
     let verdict: 'ok' | 'rejected';
     try {
       verdict = await verifier(credentials);
+      if (verdict === 'rejected') limiter.recordFailure(key);
     } catch (error) {
       logger.error('oauth login could not reach the energy source', {
         source: source.source,
@@ -303,9 +314,10 @@ function loginHandler(deps: LoginDeps): RequestHandler {
       });
       retry(502, `Couldn't reach ${source.displayName} to check your password. Try again soon.`);
       return;
+    } finally {
+      attempt.release();
     }
     if (verdict === 'rejected') {
-      limiter.recordFailure(key);
       auditAuth(logger, 'login_failed', { source: source.source, ip: key });
       retry(401, refused);
       return;

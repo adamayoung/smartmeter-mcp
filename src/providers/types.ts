@@ -55,6 +55,11 @@ export interface DataStatus {
   lastReadingAt?: Date;
 }
 
+export interface VerifyOptions {
+  /** Accept a recent successful sign-in with this same password instead of signing in again. */
+  allowCached?: boolean;
+}
+
 export interface TariffRate {
   pencePerKwh: number;
   tier?: string;
@@ -91,8 +96,11 @@ export interface MeterRead {
  */
 export interface EnergyProvider {
   readonly source: SourceId;
-  /** Check the credentials with the source, bypassing any cached session. Used at sign-in. */
-  verifyCredentials(): Promise<void>;
+  /**
+   * Check the credentials with the source. Sign-in needs a real check, so this bypasses any cached
+   * session unless `allowCached` is set (the check on each Basic request).
+   */
+  verifyCredentials(options?: VerifyOptions): Promise<void>;
   listMeters(): Promise<Meter[]>;
   getReadings(meterId: string, query: ReadingQuery): Promise<ReadingSeries>;
   getDataStatus(meterId: string): Promise<DataStatus>;

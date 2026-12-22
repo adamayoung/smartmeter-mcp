@@ -32,6 +32,10 @@ Not in the spec.
   **resources**.
 - Each resource has a `classifier`. We expose `electricity.consumption` and `gas.consumption`,
   paired with `electricity.consumption.cost` and `gas.consumption.cost` when present.
+- A site can list several resources with the same classifier as far as the spec goes. We list
+  each energy resource as its own meter, with numbered names, and pair cost by
+  `dataSourceUnitInfo.shid`. Without a unique match the meter has no cost, rather than possibly
+  another meter's. **Unverified**: no account with two meters of one fuel has been tested.
 - Our `meterId` is `<energyResourceId>` or `<energyResourceId>.<costResourceId>`. It's opaque to
   tools; `decodeMeterId` validates both parts as UUIDs before they go into a path.
 
@@ -81,7 +85,8 @@ Not used: `catchup` (asks the DCC to pull fresh data; it changes state, so it's 
   pence and say so in the result's `notes`. VAT inclusion is unknown. The meter's tariff can
   change from day to day (one account went from time of use to flat overnight).
   Which of `tariff` / `tariff-list` answers for energy vs cost resources isn't documented, so we
-  try both resources.
+  try both resources. A `429`/`5xx` (after the retry) from either, with no tariff from the other,
+  is `upstream`, not "no tariff".
 - **`meterread` refuses without a CAD.** It answers a `4xx` or returns nothing; we report
   `not_supported`. A `429`/`5xx` (after the retry) or a body we can't parse is `upstream`, so an
   outage isn't reported as missing hardware. It goes through `tryGet` so a refusal can't count as

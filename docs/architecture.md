@@ -57,6 +57,11 @@ changed password ends the session within one access-token lifetime.
 Redirect URIs are an exact allow-list: Claude's callback, loopback (any port, for Claude Code) and
 `OAUTH_REDIRECT_URIS`. `/authorize` responses carry the RFC 9207 `iss` parameter.
 
+The client's `state` comes back exactly as sent. If it's too long to fit the sealed sign-in request
+(`MAX_SEALED_LENGTH`, about 5,000 characters of `state`), `/authorize` answers `invalid_request`
+instead of cutting it. The login page's CSP lists the redirect's origin in `form-action`, except
+for `[::1]`, where it allows `http:` because CSP can't name an IPv6 host.
+
 The login page (`loginPage.ts`) shows a source picker when more than one source is registered and
 the chosen source's form (labels from its `ProviderFactory.loginForm`). "Not allowed" and "wrong
 password" show the same message.
@@ -68,9 +73,13 @@ The server is stateless apart from:
 | Structure           | Keyed by                              | Why                                              |
 | ------------------- | ------------------------------------- | ------------------------------------------------ |
 | `UsedTokens`        | token id                              | single-use codes and refresh tokens              |
-| `FailedAuthLimiter` | client IP                             | slows password guessing over Basic and `/login`  |
+| `FailedAuthLimiter` | client IP (IPv6: its /56)             | slows password guessing over Basic and `/login`  |
 | `ToolCallLimiter`   | hash of `source:username`             | safety net against a looping agent               |
 | `GlowmarktSessions` | HMAC of source, username and password | reuse Glowmarkt's session token, max 30 min, 100 |
+
+`FailedAuthLimiter` also counts checks in progress (`begin()`/`release()`), so parallel guesses
+can't pass the limit before the first failure lands. Requests with the same credentials (compared by
+an HMAC with a random per-process key) share one slot.
 
 All of it is lost on restart, which is fine: the worst case is one extra sign-in per caller.
 

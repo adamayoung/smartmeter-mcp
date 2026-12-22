@@ -15,6 +15,7 @@ import {
   type Tariff,
   type TariffRate,
   type TariffResult,
+  type VerifyOptions,
 } from '../types.js';
 import { BRIGHT_APPLICATION_ID, GlowmarktClient } from './client.js';
 import { GlowmarktSessions } from './sessions.js';
@@ -22,16 +23,22 @@ import { GlowmarktSessions } from './sessions.js';
 const RESOURCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const VirtualEntities = z.array(z.object({ veId: z.string(), name: z.string().optional() }));
+const Resource = z.object({
+  resourceId: z.string(),
+  name: z.string().optional(),
+  classifier: z.string().optional(),
+  // Names the physical unit a resource comes from. Only used to match cost to energy, so an odd
+  // shape is ignored rather than failing the list.
+  dataSourceUnitInfo: z
+    .object({ shid: z.string().min(1) })
+    .optional()
+    .catch(undefined),
+});
+type Resource = z.infer<typeof Resource>;
 const VirtualEntityResources = z.object({
   veId: z.string(),
   name: z.string().optional(),
-  resources: z.array(
-    z.object({
-      resourceId: z.string(),
-      name: z.string().optional(),
-      classifier: z.string().optional(),
-    }),
-  ),
+  resources: z.array(Resource),
 });
 
 /** Glowmarkt classifiers for the resources we expose, by fuel. */
@@ -107,8 +114,9 @@ export class GlowmarktProvider implements EnergyProvider {
     this.#now = now;
   }
 
-  async verifyCredentials(): Promise<void> {
-    await this.#client.signIn();
+  async verifyCredentials(options: VerifyOptions = {}): Promise<void> {
+    if (options.allowCached === true) await this.#client.ensureSession();
+    else await this.#client.signIn();
   }
 
   async listMeters(): Promise<Meter[]> {
@@ -126,25 +134,32 @@ export class GlowmarktProvider implements EnergyProvider {
       if (!parsed.success) {
         throw new ProviderError('upstream', 'Glowmarkt returned an unexpected list of resources');
       }
-      const { resources } = parsed.data;
-      const byClassifier = new Map(
-        resources
+      const resources = new Map(
+        parsed.data.resources
           .filter((resource) => RESOURCE_ID.test(resource.resourceId))
-          .map((resource) => [resource.classifier, resource.resourceId]),
+          .map((resource) => [resource.resourceId, resource]),
       );
+      const withClassifier = (classifier: string) =>
+        [...resources.values()]
+          .filter((resource) => resource.classifier === classifier)
+          // A fixed order, so numbered names stay with the same meter from call to call.
+          .sort((a, b) => a.resourceId.localeCompare(b.resourceId));
+      const site = parsed.data.name ?? entity.name;
       for (const fuel of ['electricity', 'gas'] as const) {
-        const energyId = byClassifier.get(CLASSIFIERS[fuel].energy);
-        if (energyId === undefined) continue;
-        const costId = byClassifier.get(CLASSIFIERS[fuel].cost);
-        const site = parsed.data.name ?? entity.name;
-        meters.push({
-          meterId: encodeMeterId(energyId, costId),
-          fuel,
-          name: site === undefined || site === '' ? capitalise(fuel) : `${site} ${fuel}`,
-          units: { energy: 'kWh', cost: 'pence' },
-          metrics: costId === undefined ? ['energy'] : ['energy', 'cost'],
-          capabilities: { tariffHistory: true },
-        });
+        const energy = withClassifier(CLASSIFIERS[fuel].energy);
+        const cost = withClassifier(CLASSIFIERS[fuel].cost);
+        const name = site === undefined || site === '' ? capitalise(fuel) : `${site} ${fuel}`;
+        for (const [index, resource] of energy.entries()) {
+          const costId = matchCost(resource, energy, cost)?.resourceId;
+          meters.push({
+            meterId: encodeMeterId(resource.resourceId, costId),
+            fuel,
+            name: energy.length > 1 ? `${name} ${index + 1}` : name,
+            units: { energy: 'kWh', cost: 'pence' },
+            metrics: costId === undefined ? ['energy'] : ['energy', 'cost'],
+            capabilities: { tariffHistory: true },
+          });
+        }
       }
     }
     return meters;
@@ -239,7 +254,7 @@ export class GlowmarktProvider implements EnergyProvider {
       if (resourceId === undefined) continue;
       const res = await this.#client.tryGet(`resource/${resourceId}/${endpoint}`);
       if (!res.ok) {
-        failed ||= res.status >= 500;
+        failed ||= isOutage(res.status);
         continue;
       }
       const parsed = TariffBody.safeParse(res.body);
@@ -259,7 +274,7 @@ export class GlowmarktProvider implements EnergyProvider {
     const { energyId } = decodeMeterId(meterId);
     const res = await this.#client.tryGet(`resource/${energyId}/meterread`);
     // A 4xx means no display (CAD) is linked; an outage is not a reason to say so.
-    if (!res.ok && (res.status === 429 || res.status >= 500)) {
+    if (!res.ok && isOutage(res.status)) {
       throw new ProviderError('upstream', `Glowmarkt meterread failed`);
     }
     const parsed = res.ok ? Readings.safeParse(res.body) : undefined;
@@ -351,6 +366,24 @@ const Readings = z.object({
   data: z.array(z.tuple([z.union([z.number(), z.string()]), Value]).rest(z.unknown())),
 });
 const TariffBody = z.object({ data: z.array(z.unknown()) });
+
+/**
+ * The cost resource for an energy resource. With one of each they belong together. With more,
+ * only a unique match on the unit counts: no cost is better than another meter's cost.
+ */
+function matchCost(resource: Resource, energy: Resource[], cost: Resource[]): Resource | undefined {
+  if (energy.length === 1 && cost.length === 1) return cost[0];
+  const shid = resource.dataSourceUnitInfo?.shid;
+  if (shid === undefined) return undefined;
+  const sameUnit = (other: Resource) => other.dataSourceUnitInfo?.shid === shid;
+  const matches = cost.filter(sameUnit);
+  return matches.length === 1 && energy.filter(sameUnit).length === 1 ? matches[0] : undefined;
+}
+
+/** Rate limited or down: says nothing about whether the data exists. */
+function isOutage(status: number): boolean {
+  return status === 429 || status >= 500;
+}
 
 function shapeError(endpoint: string, error: z.ZodError): ProviderError {
   // Name where the shape broke, never the values (they could be readings or rates).

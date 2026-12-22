@@ -49,7 +49,7 @@ Don't paste real readings, meter ids or account details into the repo, PRs or co
 `infra/main.bicep` and `infra/setup.sh` are not deployed by CI (`infra.yml` only lints them). To
 apply them, run `infra/setup.sh` from a clone of `main` on a machine signed in to the Azure CLI
 as a subscription Owner and to the GitHub CLI as a repo admin (for this project, the maintainer's
-Mac, reached through Remote Control). It needs `PLAN_ID` and normally `ALERT_EMAIL` and
-`CUSTOM_DOMAIN`; a re-run keeps the deployed image, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`.
-It waits for a running Deploy first. See `docs/deploy.md` for the full flow, the custom domain
+Mac, reached through Remote Control). It needs `PLAN_ID` and normally `ALERT_EMAIL`;
+a re-run keeps the deployed image, custom domain, `ALLOWED_USERS` and `OAUTH_REDIRECT_URIS`.
+It waits for a running Deploy first, and re-runs one that overlapped if its image was replaced. See `docs/deploy.md` for the full flow, the custom domain
 and key rotation.

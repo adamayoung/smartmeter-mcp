@@ -79,6 +79,11 @@ export class GlowmarktClient {
     return { token: parsed.data.token, expiresAt: parsed.data.exp * 1000 };
   }
 
+  /** Sign in unless a recent session for this same password can be reused. Throws like `signIn`. */
+  async ensureSession(): Promise<void> {
+    await this.#sessions.get(this.#credentials, () => this.signIn());
+  }
+
   /** GET a JSON resource under the API base, e.g. `virtualentity`. */
   async get(path: string, query?: Record<string, string>): Promise<unknown> {
     const res = await this.#getWithRetry(path, query);

@@ -19,7 +19,7 @@ export interface SignInPageOptions {
 /** Sends the source picker or sign-in form with headers that stop framing, caching and leaks. */
 export function sendSignInPage(res: Response, status: number, options: SignInPageOptions): void {
   const redirect = new URL(options.redirectUri);
-  setPageHeaders(res, redirect.origin);
+  setPageHeaders(res, formActionSource(redirect));
   res.status(status).type('html').send(renderSignInPage(options));
 }
 
@@ -32,9 +32,18 @@ export function sendMessagePage(res: Response, status: number, title: string, me
     .send(page(title, `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>`));
 }
 
-function setPageHeaders(res: Response, redirectOrigin?: string): void {
+/**
+ * The CSP source that lets the sign-in form redirect to `redirect`. CSP has no syntax for IPv6
+ * hosts, so browsers ignore `http://[::1]:1234` and Chrome then blocks the redirect. Allow the
+ * scheme instead: the redirect itself only ever goes to the URI sealed in the request.
+ */
+function formActionSource(redirect: URL): string {
+  return redirect.hostname.startsWith('[') ? redirect.protocol : redirect.origin;
+}
+
+function setPageHeaders(res: Response, redirectSource?: string): void {
   // form-action must allow the redirect target too: browsers apply it to the redirect after POST.
-  const formAction = redirectOrigin === undefined ? "'self'" : `'self' ${redirectOrigin}`;
+  const formAction = redirectSource === undefined ? "'self'" : `'self' ${redirectSource}`;
   res.setHeader(
     'Content-Security-Policy',
     `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; ` +

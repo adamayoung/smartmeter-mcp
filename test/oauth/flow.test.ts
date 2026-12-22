@@ -38,18 +38,19 @@ const probeTools: ToolModule = {
   },
 };
 
-function setup(env: NodeJS.ProcessEnv = {}, registry?: ProviderRegistry) {
+function setup(env: NodeJS.ProcessEnv = {}, registry?: ProviderRegistry, verifyDelayMs = 0) {
   const lines: string[] = [];
   const clock = { now: Date.parse('2026-12-03T12:00:00Z') };
   const verifier = {
     calls: 0,
     answer: 'ok' as 'ok' | 'rejected' | 'unreachable',
   };
-  const verify: CredentialVerifier = (credentials) => {
+  const verify: CredentialVerifier = async (credentials) => {
     verifier.calls += 1;
-    if (verifier.answer === 'unreachable') return Promise.reject(new Error('ETIMEDOUT'));
+    if (verifyDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, verifyDelayMs));
+    if (verifier.answer === 'unreachable') throw new Error('ETIMEDOUT');
     const ok = credentials.username === USERNAME && credentials.password === PASSWORD;
-    return Promise.resolve(ok && verifier.answer === 'ok' ? 'ok' : 'rejected');
+    return ok && verifier.answer === 'ok' ? 'ok' : 'rejected';
   };
   const app = createApp(
     loadConfig({ PUBLIC_URL: BASE, OAUTH_TOKEN_KEY: KEY, AUTH_FAILURE_LIMIT: '3', ...env }),
@@ -278,6 +279,50 @@ describe('OAuth sign-in', () => {
     expect(verifier.calls).toBe(1);
   });
 
+  it('allows an IPv6 loopback redirect by scheme, since CSP cannot name an IPv6 host', async () => {
+    const { app } = setup();
+    const redirect = 'http://[::1]:3118/callback';
+    const client = (await register(app, [redirect])).body.client_id as string;
+    const page = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge, { redirect_uri: redirect }));
+    expect(page.status).toBe(200);
+    expect(page.headers['content-security-policy']).toContain("form-action 'self' http:;");
+  });
+
+  it('returns a long state whole', async () => {
+    const { app } = setup();
+    const state = 's'.repeat(5000);
+    const client = (await register(app)).body.client_id as string;
+    const page = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge, { state }));
+    const login = await request(app)
+      .post('/login')
+      .type('form')
+      .send({
+        request: hiddenRequest(page.text),
+        source: 'glowmarkt',
+        username: USERNAME,
+        password: PASSWORD,
+      });
+    expect(login.status).toBe(303);
+    expect(new URL(login.headers.location as string).searchParams.get('state')).toBe(state);
+  });
+
+  it('refuses a state too long to carry, before asking for a password', async () => {
+    const { app } = setup();
+    const state = 's'.repeat(7000);
+    const client = (await register(app)).body.client_id as string;
+    const res = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge, { state }));
+    expect(res.status).toBe(302);
+    const location = new URL(res.headers.location as string);
+    expect(location.searchParams.get('error')).toBe('invalid_request');
+    expect(location.searchParams.get('state')).toBe(state);
+  });
+
   it('shows an error and counts a failure when the source rejects the password', async () => {
     const { app } = setup();
     const first = await signIn(app, USERNAME, 'wrong-pass-word-xxxx');
@@ -289,6 +334,26 @@ describe('OAuth sign-in', () => {
     const blocked = await signIn(app);
     expect(blocked.login.status).toBe(429);
     expect(Number(blocked.login.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('checks no more passwords than the limit when sign-ins arrive in parallel', async () => {
+    const { app, verifier } = setup({}, undefined, 50);
+    const client = (await register(app)).body.client_id as string;
+    const page = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(client, pkce().challenge));
+    const sealed = hiddenRequest(page.text);
+    const attempts = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        request(app)
+          .post('/login')
+          .type('form')
+          .send({ request: sealed, source: 'glowmarkt', username: USERNAME, password: 'wrong' }),
+      ),
+    );
+    expect(verifier.calls).toBe(3);
+    expect(attempts.filter((res) => res.status === 401)).toHaveLength(3);
+    expect(attempts.filter((res) => res.status === 429)).toHaveLength(17);
   });
 
   it('enforces ALLOWED_USERS before asking the source, with the same message', async () => {
