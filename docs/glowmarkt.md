@@ -71,7 +71,10 @@ Not used: `catchup` (asks the DCC to pull fresh data; it changes state, so it's 
   both before the first reading and after the latest (confirmed live; energy returns `null`).
   Energy can do the same past `last-time`. So everything after the energy resource's `last-time`
   is treated as missing, and a cost interval only counts where the energy interval has data
-  (cost queries fetch both).
+  (cost queries fetch both). If a `last-time` call fails, `get_readings` fails too, because those
+  zeros couldn't be told from real ones.
+- **Half an hour at `PT1H`.** An hour is returned as soon as its first half hour is in, with about
+  half the real usage. When `last-time` is on the hour, that hour is counted in `missingIntervals`.
 - **`first-time` with no data** returns roughly "now". We only trust a first reading that is
   before the latest one. Live, electricity's `first-time` still didn't pass that check after data
   arrived (gas's did), so `firstReadingAt` can be `null` even when there is data.

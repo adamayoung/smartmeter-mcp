@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   bucketsFor,
   formatLocal,
+  isValidTimeZone,
   MisalignedZoneError,
   parseInstant,
   zonedTimeToUtc,
@@ -30,6 +31,33 @@ describe('time zones', () => {
     expect(formatLocal(Date.parse('2026-01-01T00:00:00Z'), 'Asia/Kolkata')).toBe(
       '2026-01-01T05:30:00+05:30',
     );
+  });
+
+  it('reuses formatters, but only keeps a limited number of zone spellings', () => {
+    const build = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      const name = 'america/argentina/buenos_aires';
+      const letters = [...name].flatMap((c, i) => (/[a-z]/.test(c) ? [i] : []));
+      // 200 capitalisations of one zone, all of them valid.
+      const spellings = Array.from({ length: 200 }, (_, n) =>
+        [...name]
+          .map((c, i) =>
+            (n >> letters.indexOf(i)) & 1 && letters.includes(i) ? c.toUpperCase() : c,
+          )
+          .join(''),
+      );
+      expect(new Set(spellings).size).toBe(200);
+      const [first = '', last = ''] = [spellings[0], spellings.at(-1)];
+      expect(spellings.every(isValidTimeZone)).toBe(true);
+
+      build.mockClear();
+      isValidTimeZone(last);
+      expect(build).not.toHaveBeenCalled();
+      isValidTimeZone(first);
+      expect(build).toHaveBeenCalledTimes(1);
+    } finally {
+      build.mockRestore();
+    }
   });
 
   it('parses dates, local date-times and absolute date-times', () => {

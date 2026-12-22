@@ -10,6 +10,11 @@ export const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
 
+/**
+ * Formatters are slow to build, so they're reused. Callers choose the zone name and any
+ * capitalisation of it is valid, so the cache is capped or it could grow without limit.
+ */
+const MAX_FORMATTERS = 50;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(timeZone: string): Intl.DateTimeFormat {
@@ -27,6 +32,10 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
       weekday: 'short',
       timeZoneName: 'longOffset',
     });
+    if (formatters.size >= MAX_FORMATTERS) {
+      const oldest = formatters.keys().next().value;
+      if (oldest !== undefined) formatters.delete(oldest);
+    }
     formatters.set(timeZone, format);
   }
   return format;
