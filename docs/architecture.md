@@ -64,7 +64,8 @@ for `[::1]`, where it allows `http:` because CSP can't name an IPv6 host.
 
 The login page (`loginPage.ts`) shows a source picker when more than one source is registered and
 the chosen source's form (labels from its `ProviderFactory.loginForm`). "Not allowed" and "wrong
-password" show the same message.
+password" show the same message, and get the same `401` over Basic. "Not allowed" is answered
+without asking the source, so it's quicker: response time can still tell the two apart.
 
 ## Server memory
 

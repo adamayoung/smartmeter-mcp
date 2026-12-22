@@ -91,7 +91,7 @@ npm run build        # tsc -> dist/ (src only)
    `src/providers/<source>/`.
 6. **Allow-list.** `ALLOWED_USERS` entries are `source:username` (bare usernames refused at
    startup). Checked on Basic, at OAuth login, at refresh and on every bearer use. The login form
-   shows the same message for "not allowed" and "wrong password".
+   and Basic auth give the same answer for "not allowed" and "wrong password".
 
 ## Layout
 
