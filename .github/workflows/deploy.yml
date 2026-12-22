@@ -16,8 +16,11 @@ permissions:
   packages: write # push the image to ghcr.io with GITHUB_TOKEN
   id-token: write # azure/login OIDC; Azure trusts only this repo's "production" environment
 
+# One deploy at a time. GitHub keeps only one waiting run per group and cancels it when another
+# arrives, even one whose job is then skipped, so a run that won't deploy (CI failed or was
+# cancelled) gets a group of its own. Keep the condition the same as the job's `if`.
 concurrency:
-  group: deploy-production
+  group: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) && 'deploy-production' || format('deploy-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
