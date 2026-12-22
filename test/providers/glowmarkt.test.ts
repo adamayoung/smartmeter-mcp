@@ -70,6 +70,58 @@ describe('Glowmarkt provider', () => {
     ]);
   });
 
+  describe('with two electricity meters at one site', () => {
+    const resource = (resourceId: string, classifier: string, shid?: string) => ({
+      resourceId,
+      classifier,
+      ...(shid === undefined ? {} : { dataSourceUnitInfo: { shid } }),
+    });
+    const ENERGY = 'electricity.consumption';
+    const COST = 'electricity.consumption.cost';
+    const ELEC_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const ELEC_2_COST = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const list = async (resources: unknown) => {
+      const { fake, provider } = setup();
+      fake.state.resources = resources;
+      return (await provider.listMeters()).map(({ meterId, name }) => [name, meterId]);
+    };
+
+    it('lists both, each with the cost from its own unit, whatever the order', async () => {
+      const resources = [
+        resource(ELEC_2_COST, COST, 'two'),
+        resource(ELEC_2, ENERGY, 'two'),
+        resource(ELEC, ENERGY, 'one'),
+        resource(ELEC_COST, COST, 'one'),
+      ];
+      const expected = [
+        ['Home electricity 1', `${ELEC}.${ELEC_COST}`],
+        ['Home electricity 2', `${ELEC_2}.${ELEC_2_COST}`],
+      ];
+      expect(await list(resources)).toEqual(expected);
+      expect(await list([...resources].reverse())).toEqual(expected);
+    });
+
+    it('leaves cost out when it is unclear which meter it belongs to', async () => {
+      const energyOnly = [
+        ['Home electricity 1', ELEC],
+        ['Home electricity 2', ELEC_2],
+      ];
+      for (const shid of [undefined, 'same']) {
+        const resources = [
+          resource(ELEC, ENERGY, shid),
+          resource(ELEC_2, ENERGY, shid),
+          resource(ELEC_COST, COST, shid),
+        ];
+        expect(await list(resources), String(shid)).toEqual(energyOnly);
+      }
+    });
+
+    it('lists a resource once when it is repeated', async () => {
+      const resources = [resource(ELEC, ENERGY), resource(ELEC, ENERGY), resource(ELEC_COST, COST)];
+      expect(await list(resources)).toEqual([['Home electricity', `${ELEC}.${ELEC_COST}`]]);
+    });
+  });
+
   it('signs in once and reuses the session across requests', async () => {
     const { fake, factory, sessions } = setup();
     const again = factory.create(new SourceCredentials('glowmarkt', USERNAME, PASSWORD), {
