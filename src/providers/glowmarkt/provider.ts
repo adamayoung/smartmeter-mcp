@@ -15,6 +15,7 @@ import {
   type Tariff,
   type TariffRate,
   type TariffResult,
+  type VerifyOptions,
 } from '../types.js';
 import { BRIGHT_APPLICATION_ID, GlowmarktClient } from './client.js';
 import { GlowmarktSessions } from './sessions.js';
@@ -113,8 +114,9 @@ export class GlowmarktProvider implements EnergyProvider {
     this.#now = now;
   }
 
-  async verifyCredentials(): Promise<void> {
-    await this.#client.signIn();
+  async verifyCredentials(options: VerifyOptions = {}): Promise<void> {
+    if (options.allowCached === true) await this.#client.ensureSession();
+    else await this.#client.signIn();
   }
 
   async listMeters(): Promise<Meter[]> {

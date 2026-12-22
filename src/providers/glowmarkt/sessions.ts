@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { SourceCredentials } from '../../auth/credentials.js';
 
 export interface GlowmarktToken {
@@ -31,7 +31,8 @@ interface Entry {
  * Glowmarkt's own short-lived token, never a password, keyed by an HMAC of source, username and
  * password, so a changed password misses the cache and a memory dump can't reverse the key.
  * Concurrent calls for the same account share one sign-in. Sign-in checks (OAuth login and
- * refresh) never use it, so they always test the password for real.
+ * refresh) never use it, so they always test the password for real. The check on each Basic request
+ * does, or every request would sign in.
  */
 export class GlowmarktSessions {
   readonly #key: Buffer;
@@ -98,13 +99,7 @@ export class GlowmarktSessions {
   }
 
   #keyFor(credentials: SourceCredentials): string {
-    return createHmac('sha256', this.#key)
-      .update(credentials.source)
-      .update('\0')
-      .update(credentials.username.trim().toLowerCase())
-      .update('\0')
-      .update(credentials.password)
-      .digest('base64url');
+    return credentials.fingerprint(this.#key);
   }
 
   toJSON(): string {

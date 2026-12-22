@@ -26,7 +26,7 @@ Use `src/providers/glowmarkt/` as the model throughout.
    - Read `credentials.password` only where it's sent to the source. Log paths with ids replaced
      (see `pathLabel`), never headers, bodies or query strings.
    - If you cache the source's session token, follow `GlowmarktSessions`: token only, HMAC key,
-     short TTL, small cap, and `verifyCredentials()` bypasses it. Mention it in `CLAUDE.md` rule 2
+     short TTL, small cap, and `verifyCredentials()` bypasses it unless `allowCached`. Mention it in `CLAUDE.md` rule 2
      (it's an exception to "no other caches").
 2. **Provider** `src/providers/<source>/provider.ts`:
    - Implement every `EnergyProvider` method. Optional capabilities (like `getMeterReads`) can be
