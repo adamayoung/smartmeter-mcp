@@ -11,10 +11,13 @@ export const READ_ONLY: ToolAnnotations = {
   openWorldHint: true,
 };
 
-/** A successful tool result carrying JSON (pretty-printed text plus structured content). */
+/**
+ * A successful tool result carrying JSON, as text and as structured content. The text isn't
+ * pretty-printed: the reader is a model, and indentation doubles the size of a long series.
+ */
 export function jsonResult(data: Record<string, unknown>, details?: AuditDetails): CallToolResult {
   const result: CallToolResult = {
-    content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify(data) }],
     structuredContent: data,
   };
   return details === undefined ? result : annotate(result, { details });

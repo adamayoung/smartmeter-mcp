@@ -9,11 +9,23 @@ describe('loadConfig', () => {
       logLevel: 'info',
       allowedHosts: [],
       allowedUsers: [],
+      corsAllowedOrigins: [],
       authFailureLimit: 10,
       authFailureWindowMs: 900_000,
       callLimits: { perMinute: 120, perHour: 1500 },
       trustProxy: 'loopback',
     });
+  });
+
+  it('takes CORS origins and refuses anything that is not a bare origin', () => {
+    expect(
+      loadConfig({
+        CORS_ALLOWED_ORIGINS: 'https://inspector.example.com, http://app.example.com:8080',
+      }).corsAllowedOrigins,
+    ).toEqual(['https://inspector.example.com', 'http://app.example.com:8080']);
+    for (const bad of ['*', 'https://inspector.example.com/', 'inspector.example.com']) {
+      expect(() => loadConfig({ CORS_ALLOWED_ORIGINS: bad })).toThrow('CORS_ALLOWED_ORIGINS');
+    }
   });
 
   it('parses lists and treats empty values as unset', () => {

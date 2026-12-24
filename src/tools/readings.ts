@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isValidTimeZone, parseInstant } from '../providers/time.js';
 import { isProviderError, ProviderError } from '../providers/types.js';
+import { groupByDay } from './compactReadings.js';
 import type { ToolModule } from './types.js';
 import { jsonResult, READ_ONLY, runTool } from './result.js';
 
@@ -24,7 +25,9 @@ export const readingTools: ToolModule = {
           'Energy use (kWh) or cost (pence) for one meter over a time range, summed into ' +
           'half_hour, hour, day, week (Monday start) or month buckets in the given time zone. ' +
           'The range is widened to whole buckets; each point has its bucket start and a value, ' +
-          'null when there is no data. missingIntervals counts half hours or hours with no ' +
+          'null when there is no data. half_hour and hour results are grouped into days, each ' +
+          'with its date, utcOffset, total and points as [local time, value] pairs (a third ' +
+          "number is that point's missingIntervals). missingIntervals counts half hours or hours with no " +
           'data or only part of it, so a value with missingIntervals is a partial sum: smart ' +
           'meter data usually lags by a day or more (gas often longer), so treat missing recent ' +
           'data as "not arrived", not zero. When the range starts before the meter has any ' +
@@ -95,8 +98,13 @@ export const readingTools: ToolModule = {
                 : series.total !== null
                   ? undefined
                   : `No data has arrived for this range yet; the latest reading is from ${series.lastReadingAt}.`;
+          // Sub-daily ranges run to hundreds of points: group them by day to keep them readable.
+          const subDaily = args.interval === 'half_hour' || args.interval === 'hour';
           return jsonResult(
-            { ...series, ...(note === undefined ? {} : { note }) },
+            {
+              ...(subDaily ? groupByDay(series) : series),
+              ...(note === undefined ? {} : { note }),
+            },
             {
               interval: args.interval,
               metric: args.metric,

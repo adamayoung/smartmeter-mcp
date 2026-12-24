@@ -56,7 +56,8 @@ registration, `/authorize` and `/token`, with `EnergyOAuthProvider` behind it. N
 can't be replayed as another. The key is `OAUTH_TOKEN_KEY` (Key Vault in production); rotating it
 signs every client out. Codes and refresh tokens are single use: their ids go into `UsedTokens`
 until they expire. A refresh re-checks the password with the source (`verifyCredentials()`), so a
-changed password ends the session within one access-token lifetime.
+changed password ends the session within one access-token lifetime. If the source can't be reached, the refresh answers
+`503 temporarily_unavailable` with `Retry-After` and the refresh token stays good.
 
 Redirect URIs are an exact allow-list: Claude's callback, loopback (any port, for Claude Code) and
 `OAUTH_REDIRECT_URIS`. `/authorize` responses carry the RFC 9207 `iss` parameter.
@@ -146,3 +147,10 @@ No usernames, passwords, tokens, meter ids, readings, rates or exact dates. Test
 
 CI never pushes or deploys; deploy never changes infrastructure. Infrastructure changes go
 through `infra/setup.sh`, run by a subscription Owner (see [deploy.md](deploy.md)).
+
+## Browser clients
+
+`/mcp` answers CORS preflights and adds CORS headers for loopback origins (the MCP Inspector, a
+local web app) and the origins in `CORS_ALLOWED_ORIGINS` (`src/http/cors.ts`). Other origins get
+no CORS headers, so a browser won't let another site's page set `Authorization` or read a reply.
+Requests are never refused by `Origin`: credentials are an explicit header, not a cookie.

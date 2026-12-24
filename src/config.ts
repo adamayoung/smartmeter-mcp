@@ -18,6 +18,7 @@ const EnvSchema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info'),
   ALLOWED_HOSTS: csv,
   ALLOWED_USERS: csv,
+  CORS_ALLOWED_ORIGINS: csv,
   AUTH_FAILURE_LIMIT: z.coerce.number().int().min(1).default(10),
   AUTH_FAILURE_WINDOW_SECONDS: z.coerce.number().int().min(1).default(900),
   // Per-account tool call limits: a safety net against a runaway agent, not a quota.
@@ -65,6 +66,11 @@ export interface Config {
   readonly logLevel: 'debug' | 'info' | 'warn' | 'error' | 'silent';
   /** Host header values accepted on /mcp. Empty disables DNS rebinding protection. */
   readonly allowedHosts: readonly string[];
+  /**
+   * Origins, beyond loopback, whose pages may call /mcp from a browser (CORS), e.g.
+   * https://inspector.example.com.
+   */
+  readonly corsAllowedOrigins: readonly string[];
   /** Lower-cased `source:username` entries allowed to call the server. Empty allows any. */
   readonly allowedUsers: readonly string[];
   readonly authFailureLimit: number;
@@ -96,6 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: e.LOG_LEVEL,
     allowedHosts: e.ALLOWED_HOSTS,
     allowedUsers: e.ALLOWED_USERS.map(allowedUser),
+    corsAllowedOrigins: e.CORS_ALLOWED_ORIGINS.map(corsOrigin),
     authFailureLimit: e.AUTH_FAILURE_LIMIT,
     authFailureWindowMs: e.AUTH_FAILURE_WINDOW_SECONDS * 1000,
     callLimits: { perMinute: e.READ_CALLS_PER_MINUTE, perHour: e.READ_CALLS_PER_HOUR },
@@ -120,6 +127,17 @@ function allowedUser(entry: string): string {
     );
   }
   return accountKey(source, username);
+}
+
+/** A CORS origin is a bare `scheme://host[:port]`; `*` or a URL with a path would never match. */
+function corsOrigin(entry: string): string {
+  if (!URL.canParse(entry) || new URL(entry).origin !== entry) {
+    throw new Error(
+      'Invalid configuration: CORS_ALLOWED_ORIGINS entries must be origins ' +
+        '(e.g. https://inspector.example.com)',
+    );
+  }
+  return entry;
 }
 
 function oauthConfig(e: z.infer<typeof EnvSchema>): OAuthConfig | undefined {

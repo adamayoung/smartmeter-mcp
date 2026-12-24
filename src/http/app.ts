@@ -22,6 +22,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { defaultToolModules, type ToolModule } from '../tools/index.js';
 import type { Logger } from '../util/logger.js';
 import { SERVER_VERSION } from '../version.js';
+import { mcpCors } from './cors.js';
 import { errorKind, MalformedRequestError, serveMcp } from './serveMcp.js';
 
 export interface AppDependencies {
@@ -121,6 +122,7 @@ export function createApp(config: Config, deps: AppDependencies): Express {
   if (config.allowedHosts.length > 0) {
     mcp.use(hostHeaderValidation([...config.allowedHosts]));
   }
+  mcp.use(mcpCors(config.corsAllowedOrigins));
   mcp.post(
     '/',
     mcpAuth({
