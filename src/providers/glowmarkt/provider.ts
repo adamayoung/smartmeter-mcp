@@ -220,12 +220,29 @@ export class GlowmarktProvider implements EnergyProvider {
       }
     }
 
-    return aggregate(plan, samples, {
+    const series = aggregate(plan, samples, {
       unit: unit ?? (query.metric === 'cost' ? 'pence' : 'kWh'),
       interval: query.interval,
       timeZone: query.timeZone,
       lastReadingAt,
     });
+    // A range that opens with nothing may start before the meter's data does. Say when the data
+    // starts, so an empty start isn't taken for data that is late.
+    if (
+      lastReadingAt !== undefined &&
+      plan.fetchFrom <= lastReadingAt &&
+      series.points[0]?.missingIntervals !== undefined
+    ) {
+      const first = await this.#firstReading(energyId, lastReadingAt).catch((error: unknown) => {
+        // Only a hint: the readings stand without it. A failed sign-in still has to surface.
+        if (error instanceof ProviderError && error.kind !== 'auth') return undefined;
+        throw error;
+      });
+      if (first !== undefined && first > plan.fetchFrom) {
+        series.firstReadingAt = new Date(first).toISOString();
+      }
+    }
+    return series;
   }
 
   async getDataStatus(meterId: string): Promise<DataStatus> {
@@ -236,11 +253,15 @@ export class GlowmarktProvider implements EnergyProvider {
     ]);
     const status: DataStatus = {};
     if (last === undefined) return status;
-    // With no data yet Glowmarkt answers first-time with the current time; only trust a first
-    // reading that comes before the latest one.
-    if (first !== undefined && first <= last) status.firstReadingAt = new Date(first);
+    if (isFirstReading(first, last)) status.firstReadingAt = new Date(first);
     status.lastReadingAt = new Date(last);
     return status;
+  }
+
+  /** When a resource's data starts (epoch ms), if Glowmarkt gives a believable answer. */
+  async #firstReading(resourceId: string, latest: number): Promise<number | undefined> {
+    const first = await this.#timestamp(resourceId, 'first-time', 'firstTs');
+    return isFirstReading(first, latest) ? first : undefined;
   }
 
   async getTariff(meterId: string, options: { history: boolean }): Promise<TariffResult> {
@@ -373,6 +394,14 @@ export class GlowmarktProvider implements EnergyProvider {
 }
 
 const HALF_HOUR_MS = 30 * 60_000;
+
+/**
+ * With no data yet Glowmarkt answers first-time with the current time, so only a first reading
+ * that comes before the latest one is trusted.
+ */
+function isFirstReading(first: number | undefined, latest: number): first is number {
+  return first !== undefined && first <= latest;
+}
 
 const TARIFF_NOTES = [
   'This is the tariff recorded on the smart meter, which can be out of date after a supplier ' +

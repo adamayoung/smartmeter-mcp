@@ -48,6 +48,11 @@ export interface ReadingSeries {
   missingIntervals: number;
   /** Latest reading the source holds for this meter, ISO 8601 UTC. */
   lastReadingAt?: string;
+  /**
+   * The meter's first reading, ISO 8601 UTC. Only set when the range starts before it, so
+   * the empty buckets ahead of it aren't taken for data that is late.
+   */
+  firstReadingAt?: string;
 }
 
 export interface DataStatus {

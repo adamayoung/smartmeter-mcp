@@ -49,6 +49,8 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
     missingFor: {} as Record<string, 'nulls' | 'zeros' | 'omit'>,
     /** Report reading timestamps in milliseconds instead of seconds. */
     msTimestamps: false,
+    /** Make every first-time call answer 503. */
+    failFirstTime: false,
     /** Make every last-time call for these resources answer 503. */
     failLastTime: [] as string[],
     /** Make the next N readings calls answer 503. */
@@ -159,6 +161,7 @@ export function fakeGlowmarkt(options: { now?: () => number } = {}) {
         return Promise.resolve(readings(resourceId, url.searchParams));
       }
       case 'first-time':
+        if (state.failFirstTime) return Promise.resolve(json(503, { error: 'busy' }));
         return Promise.resolve(json(200, { status: 'OK', data: { firstTs: state.firstTs } }));
       case 'last-time':
         if (state.failLastTime.includes(resourceId)) {

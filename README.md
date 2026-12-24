@@ -25,7 +25,8 @@ Notes on the data:
   changes. A call returns at most 1000 points and covers at most 731 days.
 - Smart meter data arrives late (often a day or more, gas later). Intervals with no data are
   `null` and counted in `missingIntervals`, never reported as zero. A value with
-  `missingIntervals` is a partial sum.
+  `missingIntervals` is a partial sum. When a range starts before the meter has any data,
+  `firstReadingAt` says when the data starts.
 - Tariffs are what the meter records. The source doesn't state units; rates are taken as pence
   per kWh and standing charges as pence per day, and whether VAT is included is unknown.
 
