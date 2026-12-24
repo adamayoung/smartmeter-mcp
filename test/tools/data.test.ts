@@ -227,6 +227,67 @@ describe('get_meter_reads', () => {
   });
 });
 
+describe('a range that starts before the meter has data', () => {
+  type Series = { total: number | null; note?: string; firstReadingAt?: string };
+  const startsDaysAgo = (fake: { state: { firstTs: number } }, days: number) => {
+    fake.state.firstTs = Math.floor(Date.parse(daysAgo(days)) / 1000);
+    return new Date(fake.state.firstTs * 1000).toISOString();
+  };
+
+  it('says when the data starts instead of calling the range late', async () => {
+    const { client, fake } = await connect();
+    const first = startsDaysAgo(fake, 10);
+    const result = await client.callTool({
+      name: 'get_readings',
+      arguments: { meterId: METER, from: daysAgo(20), to: daysAgo(15) },
+    });
+    const series = result.structuredContent as Series;
+    expect(series.total).toBeNull();
+    expect(series.firstReadingAt).toBe(first);
+    expect(series.note).toContain(`data starts at ${first}`);
+    expect(series.note).not.toContain('arrived');
+  });
+
+  it('says so for a range that is only partly before the data', async () => {
+    const { client, fake } = await connect();
+    const first = startsDaysAgo(fake, 10);
+    const result = await client.callTool({
+      name: 'get_readings',
+      arguments: { meterId: METER, from: daysAgo(12), to: daysAgo(8), timeZone: 'UTC' },
+    });
+    const series = result.structuredContent as Series;
+    expect(series.total).toBeGreaterThan(0);
+    expect(series.firstReadingAt).toBe(first);
+    expect(series.note).toContain('data starts at');
+  });
+
+  it('leaves it out when the range is inside the data, without asking the source', async () => {
+    const { client, fake } = await connect();
+    const result = await client.callTool({
+      name: 'get_readings',
+      arguments: { meterId: METER, from: daysAgo(5), to: daysAgo(3) },
+    });
+    const series = result.structuredContent as Series;
+    expect(series.firstReadingAt).toBeUndefined();
+    expect(series.note).toBeUndefined();
+    expect(fake.state.calls.some((call) => call.path.endsWith('first-time'))).toBe(false);
+  });
+
+  it('still answers when the source cannot say when the data starts', async () => {
+    const { client, fake } = await connect();
+    startsDaysAgo(fake, 10);
+    fake.state.failFirstTime = true;
+    const result = await client.callTool({
+      name: 'get_readings',
+      arguments: { meterId: METER, from: daysAgo(20), to: daysAgo(15) },
+    });
+    expect(result.isError).toBeFalsy();
+    const series = result.structuredContent as Series;
+    expect(series.firstReadingAt).toBeUndefined();
+    expect(series.note).toContain('No data has arrived');
+  });
+});
+
 describe('a new account with no data yet', () => {
   it('says so instead of reporting zero', async () => {
     const { client, fake } = await connect();

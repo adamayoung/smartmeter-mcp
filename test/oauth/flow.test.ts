@@ -264,6 +264,27 @@ describe('OAuth client registration', () => {
   });
 });
 
+describe('OAuth endpoints given a body they cannot read', () => {
+  it('answer with an OAuth error, not a JSON-RPC one', async () => {
+    const { app } = setup();
+    const registration = await request(app)
+      .post('/register')
+      .type('json')
+      .send('{"redirect_uris": [');
+    expect(registration.status).toBe(400);
+    expect(registration.body).toMatchObject({ error: 'invalid_client_metadata' });
+    expect(registration.body).not.toHaveProperty('jsonrpc');
+
+    const token = await request(app)
+      .post('/token')
+      .type('form')
+      .send(`grant_type=refresh_token&refresh_token=${'x'.repeat(100_000)}`);
+    expect(token.status).toBe(413);
+    expect(token.body).toMatchObject({ error: 'invalid_request' });
+    expect(JSON.stringify(token.body)).not.toContain('xxxx');
+  });
+});
+
 describe('OAuth sign-in', () => {
   it('shows a sign-in page that names the destination and cannot be framed', async () => {
     const { page } = await signIn(setup().app);
@@ -425,6 +446,25 @@ describe('OAuth sign-in', () => {
     expect(location.searchParams.get('error')).toBe('invalid_target');
     expect(location.searchParams.get('iss')).toBe(`${BASE}/`);
   });
+
+  it.each(['get', 'post'] as const)(
+    'hands state back when the request itself is refused (%s)',
+    async (method) => {
+      const { app } = setup();
+      const client = (await register(app)).body.client_id as string;
+      const params: Record<string, string> = authorizeQuery(client, pkce().challenge);
+      delete params.code_challenge;
+      const res =
+        method === 'get'
+          ? await request(app).get('/authorize').query(params)
+          : await request(app).post('/authorize').type('form').send(params);
+      expect(res.status).toBe(302);
+      const location = new URL(res.headers.location as string);
+      expect(location.searchParams.get('error')).toBe('invalid_request');
+      expect(location.searchParams.get('state')).toBe('xyz');
+      expect(location.searchParams.get('iss')).toBe(`${BASE}/`);
+    },
+  );
 
   it('accepts the bare origin as the resource, as some clients send', async () => {
     const { app } = setup();

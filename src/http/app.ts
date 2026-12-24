@@ -194,8 +194,22 @@ export function createApp(config: Config, deps: AppDependencies): Express {
     res.status(404).json({ error: 'Not found' });
   });
 
-  const onError: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+  const onError: ErrorRequestHandler = (error: unknown, req, res, _next) => {
     const status = httpStatusOf(error);
+    if (!req.path.startsWith('/mcp') && (status === 400 || status === 413 || status === 415)) {
+      // A body the OAuth endpoints couldn't read. Their clients expect an OAuth error, not
+      // JSON-RPC. The parser's own message can quote the body, so it isn't passed on.
+      res.status(status).json({
+        error: req.path === '/register' ? 'invalid_client_metadata' : 'invalid_request',
+        error_description:
+          status === 413
+            ? 'Request too large'
+            : status === 415
+              ? 'Unsupported Media Type'
+              : 'Malformed request body',
+      });
+      return;
+    }
     if (status === 400 || status === 413) {
       sendJsonRpcError(res, status, -32700, status === 413 ? 'Request too large' : 'Parse error');
       return;

@@ -139,22 +139,36 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
 }
 
 /**
- * The SDK's /authorize sends error redirects without `iss`. RFC 9207 wants it on every response,
- * so add it to any redirect that lacks it.
+ * The SDK's /authorize sends error redirects without `iss`, and drops `state` from the ones for
+ * a request it couldn't read (a missing code_challenge, say). RFC 9207 wants `iss` on every
+ * response and RFC 6749 section 4.1.2.1 wants the client's `state` back, so add what's missing.
  */
 function withIssuer(issuer: string): RequestHandler {
-  return (_req, res, next) => {
+  return (req, res, next) => {
     const redirect = res.redirect.bind(res) as (status: number, url: string) => void;
     res.redirect = ((status: number, url: string) => {
       if (URL.canParse(url)) {
         const target = new URL(url);
         if (!target.searchParams.has('iss')) target.searchParams.set('iss', issuer);
+        const state = requestState(req);
+        if (target.searchParams.has('error') && !target.searchParams.has('state') && state) {
+          target.searchParams.set('state', state);
+        }
         url = target.href;
       }
       redirect(status, url);
     }) as Response['redirect'];
     next();
   };
+}
+
+/** The `state` of an authorization request, from the query (GET) or the form (POST). */
+function requestState(req: Request): string | undefined {
+  const body: unknown = req.body;
+  const fromBody =
+    typeof body === 'object' && body !== null && 'state' in body ? body.state : undefined;
+  const state = req.method === 'POST' ? fromBody : req.query.state;
+  return typeof state === 'string' ? state : undefined;
 }
 
 /**

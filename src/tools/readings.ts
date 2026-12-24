@@ -24,9 +24,11 @@ export const readingTools: ToolModule = {
           'Energy use (kWh) or cost (pence) for one meter over a time range, summed into ' +
           'half_hour, hour, day, week (Monday start) or month buckets in the given time zone. ' +
           'The range is widened to whole buckets; each point has its bucket start and a value, ' +
-          'null when no data has arrived. missingIntervals counts half hours or hours with no ' +
-          'data yet or only part of it, so a value with missingIntervals is a partial sum: smart meter data usually lags by a day or more (gas often longer), so ' +
-          'treat missing data as "not arrived", not zero. Cost excludes the standing charge. ' +
+          'null when there is no data. missingIntervals counts half hours or hours with no ' +
+          'data or only part of it, so a value with missingIntervals is a partial sum: smart ' +
+          'meter data usually lags by a day or more (gas often longer), so treat missing recent ' +
+          'data as "not arrived", not zero. When the range starts before the meter has any ' +
+          'data, firstReadingAt says when it starts. Cost excludes the standing charge. ' +
           'At most 1000 points and about 2 years per call.',
         inputSchema: z.object({
           meterId,
@@ -84,11 +86,15 @@ export const readingTools: ToolModule = {
             timeZone,
           });
           const note =
-            series.total !== null
-              ? undefined
-              : series.lastReadingAt === undefined
-                ? NO_DATA_YET
-                : `No data has arrived for this range yet; the latest reading is from ${series.lastReadingAt}.`;
+            series.lastReadingAt === undefined
+              ? NO_DATA_YET
+              : series.firstReadingAt !== undefined
+                ? `This meter's data starts at ${series.firstReadingAt}. Nothing was recorded ` +
+                  'before then, so earlier buckets are empty for good: it is not late data and ' +
+                  'not zero usage.'
+                : series.total !== null
+                  ? undefined
+                  : `No data has arrived for this range yet; the latest reading is from ${series.lastReadingAt}.`;
           return jsonResult(
             { ...series, ...(note === undefined ? {} : { note }) },
             {
