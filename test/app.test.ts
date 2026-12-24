@@ -425,6 +425,30 @@ describe('HTTP app', () => {
     expect((await post('application/json', big)).status).toBe(413);
   });
 
+  it('answers 415 for an encoding it cannot read, without logging the header', async () => {
+    const { app, lines } = setup();
+    const res = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .set('Content-Encoding', 'secret-encoding')
+      .send(initialize);
+    expect(res.status).toBe(415);
+    expect(lines.join('\n')).not.toContain('secret-encoding');
+  });
+
+  it('answers 400 for a malformed Host, without logging it or the query string', async () => {
+    const { app, lines } = setup();
+    const res = await request(app)
+      .post('/mcp?token=secret-query')
+      .set(MCP_HEADERS)
+      .set('Host', 'secret host')
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(res.status).toBe(400);
+    expect(lines.join('\n')).not.toMatch(/secret/);
+  });
+
   it("sends the SDK's own messages to the logger, never the console", async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
       vi.spyOn(console, level).mockImplementation(() => {}),
