@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { hostHeaderValidation } from '@modelcontextprotocol/express';
-import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import express, {
   type ErrorRequestHandler,
   type Express,
@@ -23,6 +22,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { defaultToolModules, type ToolModule } from '../tools/index.js';
 import type { Logger } from '../util/logger.js';
 import { SERVER_VERSION } from '../version.js';
+import { serveMcp } from './serveMcp.js';
 
 export interface AppDependencies {
   logger: Logger;
@@ -162,20 +162,9 @@ export function createApp(config: Config, deps: AppDependencies): Express {
         client,
       };
 
-      // Stateless: a fresh server + transport per request, so credentials never outlive it.
-      const server = createMcpServer(context, toolModules, { limiter: callLimiter });
-      const transport = new NodeStreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: true,
-      });
-      res.on('close', () => {
-        void transport.close();
-        void server.close();
-      });
-
+      const createServer = () => createMcpServer(context, toolModules, { limiter: callLimiter });
       try {
-        await server.connect(transport);
-        await transport.handleRequest(req, res, req.body);
+        await serveMcp(req, res, createServer, requestLogger);
       } catch (error) {
         requestLogger.error('mcp request failed', { error });
         if (!res.headersSent) sendJsonRpcError(res, 500, -32603, 'Internal server error');

@@ -100,6 +100,7 @@ src/index.ts                 entry: loadConfig, logger, listen, graceful shutdow
 src/config.ts                env vars, validated with zod
 src/http/app.ts              Express: /healthz (with GIT_SHA revision), POST /mcp, request log,
                              provider registry wiring
+src/http/serveMcp.ts         one POST /mcp in the client's protocol: 2026-07-28 or the 2025 revisions
 src/auth/                    credentials.ts (SourceCredentials + Basic parser), middleware.ts
                              (mcpAuth: Basic + X-Energy-Source or bearer), rateLimiter.ts
                              (FailedAuthLimiter), callLimiter.ts (ToolCallLimiter), allowList.ts
@@ -169,6 +170,9 @@ more than one source. No tool changes.
   `import type` for type-only imports and `.js` extensions on relative imports (NodeNext).
 - `strict` + `noUncheckedIndexedAccess`: handle `undefined` from indexing instead of using `!`.
 - Private class state uses `#fields`. Short doc comments explain why, not what.
+- `McpServer` sets `tools.listChanged: false`. Keep it: on 2026-07-28, `true` lets every client hold a
+  `subscriptions/listen` stream open. The SDK's error messages can quote headers, so log their name
+  and code only.
 - The `@modelcontextprotocol/*` packages are pinned exactly and bumped together: each pins one
   version of `@modelcontextprotocol/core`. `/authorize`, `/token` and `/register` come from
   `server-legacy/auth`, the SDK's frozen copy of its v1 authorization server. It only recognises

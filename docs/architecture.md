@@ -23,7 +23,9 @@ MCP client ──POST /mcp──▶ Express (src/http/app.ts)
 ```
 
 Everything below `mcpAuth` is built fresh for each HTTP request: `McpServer`, transport,
-`ToolContext` and provider. The transport is stateless (no MCP session ids) with JSON responses,
+`ToolContext` and provider. `serveMcp` (`src/http/serveMcp.ts`) answers both kinds of MCP client
+from the same tools: those on protocol revision 2026-07-28 (each request describes itself) and
+those on the 2025 revisions (`initialize` first). The transport is stateless (no MCP session ids) with JSON responses,
 so any instance can answer any request and nothing about the caller survives the request,
 except the few in-memory structures listed under "Server memory".
 
