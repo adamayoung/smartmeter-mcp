@@ -368,6 +368,79 @@ describe('HTTP app', () => {
     expect(other.status).toBe(200);
   });
 
+  describe('browser clients (CORS)', () => {
+    const INSPECTOR = 'http://localhost:6274';
+    const preflight = (app: ReturnType<typeof setup>['app'], origin: string) =>
+      request(app)
+        .options('/mcp')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'authorization,content-type,mcp-protocol-version');
+
+    it('answers a preflight from a page on the user’s own machine, without credentials', async () => {
+      const { app } = setup();
+      const res = await preflight(app, INSPECTOR);
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe(INSPECTOR);
+      expect(res.headers['access-control-allow-methods']).toBe('POST');
+      expect(res.headers['access-control-allow-headers']).toBe(
+        'authorization,content-type,mcp-protocol-version',
+      );
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(res.headers.vary).toContain('Origin');
+    });
+
+    it('lets that page read answers, including the sign-in challenge', async () => {
+      const { app } = setup();
+      const ok = await request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Origin', INSPECTOR)
+        .set('Authorization', AUTH)
+        .send(initialize);
+      expect(ok.status).toBe(200);
+      expect(ok.headers['access-control-allow-origin']).toBe(INSPECTOR);
+
+      const challenge = await request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Origin', INSPECTOR)
+        .send(initialize);
+      expect(challenge.status).toBe(401);
+      expect(challenge.headers['access-control-allow-origin']).toBe(INSPECTOR);
+      expect(challenge.headers['access-control-expose-headers']).toContain('WWW-Authenticate');
+    });
+
+    it.each([
+      'https://evil.example.com',
+      'http://localhost.evil.example.com',
+      'http://localhost:6274/',
+      'null',
+    ])('gives %s no CORS answer, so a browser blocks it', async (origin) => {
+      const { app } = setup();
+      const res = await preflight(app, origin);
+      expect(res.status).toBe(405);
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+
+      // Not refused outright: a server-side client may send an Origin and signs in as usual.
+      const call = await request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Origin', origin)
+        .set('Authorization', AUTH)
+        .send(initialize);
+      expect(call.status).toBe(200);
+      expect(call.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('allows the origins in CORS_ALLOWED_ORIGINS', async () => {
+      const { app } = setup({ CORS_ALLOWED_ORIGINS: 'https://inspector.example.com' });
+      const res = await preflight(app, 'https://inspector.example.com');
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe('https://inspector.example.com');
+    });
+  });
+
   it('rejects unexpected Host headers when ALLOWED_HOSTS is set', async () => {
     const { app } = setup({ ALLOWED_HOSTS: 'vm.example.ts.net' });
     const bad = await request(app)

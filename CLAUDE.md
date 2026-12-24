@@ -101,6 +101,7 @@ src/config.ts                env vars, validated with zod
 src/http/app.ts              Express: /healthz (with GIT_SHA revision), POST /mcp, request log,
                              provider registry wiring
 src/http/serveMcp.ts         one POST /mcp in the client's protocol: 2026-07-28 or the 2025 revisions
+src/http/cors.ts             CORS on /mcp for loopback origins and CORS_ALLOWED_ORIGINS
 src/auth/                    credentials.ts (SourceCredentials + Basic parser), middleware.ts
                              (mcpAuth: Basic + X-Energy-Source or bearer), rateLimiter.ts
                              (FailedAuthLimiter), callLimiter.ts (ToolCallLimiter), allowList.ts
@@ -120,7 +121,8 @@ src/providers/glowmarkt/     client.ts (HTTP + sign-in + 401 retry), sessions.ts
 src/providers/time.ts        Intl-only zone maths: parseInstant, bucketsFor (local days/weeks/months)
 src/providers/readings.ts    planReadings (limits: 1000 points, 731 days), chunkRange, aggregate
 src/tools/                   index.ts (module list), meters.ts (list_meters), readings.ts
-                             (get_readings, get_data_status), tariff.ts, meterReads.ts, result.ts
+                             (get_readings, get_data_status), compactReadings.ts (sub-daily
+                             points grouped by day), tariff.ts, meterReads.ts, result.ts
                              (jsonResult, errorResult, runTool, READ_ONLY)
 test/                        mirrors src; test/providers/fakeGlowmarkt.ts fakes the API over fetch
 ```

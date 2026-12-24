@@ -9,7 +9,7 @@ import {
   InvalidTokenError,
   type OAuthRegisteredClientsStore,
   type OAuthServerProvider,
-  ServerError,
+  TemporarilyUnavailableError,
 } from '@modelcontextprotocol/server-legacy/auth';
 import type {
   AuthInfo,
@@ -287,7 +287,11 @@ export class EnergyOAuthProvider implements OAuthServerProvider {
       verdict = await this.#verifier(credentials);
     } catch (error) {
       this.#logger.error('oauth refresh could not reach the energy source', { error });
-      throw new ServerError('Could not reach the energy data service to refresh. Try again.');
+      // Not `server_error`: that reads as our fault and final. The router answers this one with
+      // 503 and Retry-After, so a client keeps its refresh token and tries again.
+      throw new TemporarilyUnavailableError(
+        'Could not reach the energy data service to refresh. Try again shortly.',
+      );
     }
     if (verdict === 'rejected') {
       auditAuth(this.#logger, 'refresh_failed', { source: token.src, client: token.cid });

@@ -91,7 +91,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
     metadataHandler({ ...metadata, authorization_response_iss_parameter_supported: true }),
   );
   router.use('/authorize', withIssuer(issuer.href));
-  router.use('/token', basicClientAuth);
+  router.use('/token', retryWhenUnavailable, basicClientAuth);
   // The SDK's handlers refuse compressed bodies. Parse them first, as basicClientAuth does.
   router.use('/register', express.json());
   router.use('/authorize', express.urlencoded({ extended: false }));
@@ -170,6 +170,30 @@ function requestState(req: Request): string | undefined {
   const state = req.method === 'POST' ? fromBody : req.query.state;
   return typeof state === 'string' ? state : undefined;
 }
+
+/** How long a client should wait before refreshing again after the source couldn't be reached. */
+const UNAVAILABLE_RETRY_SECONDS = 30;
+
+/**
+ * The SDK's /token answers every error but its own `server_error` with 400. When the energy
+ * source can't be reached the refresh token is still good, so answer `temporarily_unavailable`
+ * with 503 and Retry-After: clients retry a 503, and may drop the sign-in on a 400 or 500.
+ */
+const retryWhenUnavailable: RequestHandler = (_req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (
+      typeof body === 'object' &&
+      body !== null &&
+      'error' in body &&
+      body.error === 'temporarily_unavailable'
+    ) {
+      res.status(503).setHeader('Retry-After', String(UNAVAILABLE_RETRY_SECONDS));
+    }
+    return json(body);
+  }) as Response['json'];
+  next();
+};
 
 /**
  * Accept `client_secret_basic`-style client authentication at /token. Our clients are public, so

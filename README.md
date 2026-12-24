@@ -22,7 +22,9 @@ Notes on the data:
 
 - `get_readings` fetches half-hourly or hourly data in UTC and builds buckets in the caller's
   time zone, so days, weeks (Monday start) and months follow local midnight through clock
-  changes. A call returns at most 1000 points and covers at most 731 days.
+  changes. A call returns at most 1000 points and covers at most 731 days. Half-hourly and hourly
+  results are grouped by day (`days[].points` are `[local time, value]` pairs) to keep long
+  ranges small.
 - Smart meter data arrives late (often a day or more, gas later). Intervals with no data are
   `null` and counted in `missingIntervals`, never reported as zero. A value with
   `missingIntervals` is a partial sum. When a range starts before the meter has any data,
@@ -75,6 +77,7 @@ See [`.env.example`](.env.example). The main settings:
 | `PUBLIC_URL` + `OAUTH_TOKEN_KEY`         | Turn on OAuth. The key is 32 random bytes, base64.                |
 | `ALLOWED_USERS`                          | `source:username` entries allowed in, e.g. `glowmarkt:u@x.y`.     |
 | `ALLOWED_HOSTS`                          | Host headers accepted on `/mcp`.                                  |
+| `CORS_ALLOWED_ORIGINS`                   | Extra origins whose pages may call `/mcp` (loopback built in).    |
 | `OAUTH_REDIRECT_URIS`                    | Extra exact https redirect URIs (Claude's and loopback built in). |
 | `READ_CALLS_PER_MINUTE` / `_HOUR`        | Per-account tool call limits.                                     |
 | `AUTH_FAILURE_LIMIT` / `_WINDOW_SECONDS` | Failed sign-ins allowed per IP (IPv6: per /56).                   |

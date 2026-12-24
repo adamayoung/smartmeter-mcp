@@ -118,9 +118,63 @@ describe('get_readings', () => {
       name: 'get_readings',
       arguments: { meterId: METER, from: daysAgo(1), interval: 'hour' },
     });
-    const series = result.structuredContent as { missingIntervals: number; points: unknown[] };
+    const series = result.structuredContent as {
+      missingIntervals: number;
+      days: { points: unknown[] }[];
+    };
     expect(series.missingIntervals).toBeGreaterThan(0);
-    expect(series.points.length).toBeGreaterThan(24);
+    expect(series.days.flatMap((day) => day.points).length).toBeGreaterThan(24);
+  });
+
+  it('groups hourly and half-hourly points by day, far smaller than one object each', async () => {
+    const { client, lines } = await connect();
+    const call = (interval: string) =>
+      client.callTool({
+        name: 'get_readings',
+        arguments: { meterId: METER, from: daysAgo(9), to: daysAgo(3), interval, timeZone: 'UTC' },
+      });
+    const result = await call('hour');
+    const series = result.structuredContent as {
+      points?: unknown;
+      total: number;
+      days: { date: string; utcOffset: string; total: number; points: [string, number][] }[];
+    };
+    expect(series.points).toBeUndefined();
+    expect(series.days.map((day) => day.date)).toEqual(
+      [9, 8, 7, 6, 5, 4].map((days) => daysAgo(days)),
+    );
+    const [first] = series.days;
+    expect(first?.utcOffset).toBe('+00:00');
+    expect(first?.points).toHaveLength(24);
+    expect(first?.points[0]?.[0]).toBe('00:00');
+    expect(first?.points[23]?.[0]).toBe('23:00');
+    expect(first?.points.reduce((sum, [, value]) => sum + value, 0)).toBeCloseTo(
+      first?.total ?? NaN,
+      2,
+    );
+    expect(series.days.reduce((sum, day) => sum + day.total, 0)).toBeCloseTo(series.total, 2);
+    // The audit still counts points, not days.
+    expect(audits(lines)[0]).toMatchObject({ details: { points: 144 } });
+
+    // 144 hourly points used to be about 7.5 KB as one object each.
+    expect(text(result.structuredContent).length).toBeLessThan(3500);
+    const [content] = result.content as { text: string }[];
+    expect(content?.text).not.toContain('\n');
+
+    const halves = (await call('half_hour')).structuredContent as typeof series;
+    expect(halves.days[0]?.points).toHaveLength(48);
+    expect(halves.days[0]?.points[1]?.[0]).toBe('00:30');
+  });
+
+  it('keeps one object per point for days, weeks and months', async () => {
+    const { client } = await connect();
+    const result = await client.callTool({
+      name: 'get_readings',
+      arguments: { meterId: METER, from: daysAgo(9), to: daysAgo(3) },
+    });
+    const series = result.structuredContent as { points: unknown[]; days?: unknown };
+    expect(series.points).toHaveLength(6);
+    expect(series.days).toBeUndefined();
   });
 
   it.each([

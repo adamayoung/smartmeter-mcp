@@ -610,6 +610,26 @@ describe('OAuth tokens', () => {
     expect(refreshed.body.error).toBe('invalid_grant');
   });
 
+  it('asks the client to retry a refresh while the source is down, and keeps the token', async () => {
+    const { app, verifier, lines } = setup();
+    const { res, client } = await tokens(app);
+    const refresh = () =>
+      request(app).post('/token').type('form').send({
+        grant_type: 'refresh_token',
+        client_id: client,
+        refresh_token: res.body.refresh_token,
+      });
+    verifier.answer = 'unreachable';
+    const down = await refresh();
+    expect(down.status).toBe(503);
+    expect(down.headers['retry-after']).toBe('30');
+    expect(down.body.error).toBe('temporarily_unavailable');
+    expect(lines.join('\n')).not.toContain(res.body.refresh_token);
+
+    verifier.answer = 'ok';
+    expect((await refresh()).status).toBe(200);
+  });
+
   it('caps the sign-in at the refresh token lifetime', async () => {
     const { app, clock } = setup({ OAUTH_REFRESH_TOKEN_TTL_SECONDS: '7200' });
     const { client, res } = await tokens(app);
