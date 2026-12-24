@@ -1,21 +1,21 @@
-import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js';
+// The authorization server lives in the SDK's frozen v1 copy. Its handlers recognise only their own
+// error classes, so throw these and not v2's OAuthError (which they'd answer with a 500).
 import {
+  type AuthorizationParams,
   InvalidClientMetadataError,
   InvalidGrantError,
   InvalidRequestError,
   InvalidTargetError,
   InvalidTokenError,
+  type OAuthRegisteredClientsStore,
+  type OAuthServerProvider,
   ServerError,
-} from '@modelcontextprotocol/sdk/server/auth/errors.js';
+} from '@modelcontextprotocol/server-legacy/auth';
 import type {
-  AuthorizationParams,
-  OAuthServerProvider,
-} from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
-import type {
+  AuthInfo,
   OAuthClientInformationFull,
   OAuthTokens,
-} from '@modelcontextprotocol/sdk/shared/auth.js';
+} from '@modelcontextprotocol/server';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { SourceCredentials } from '../auth/credentials.js';

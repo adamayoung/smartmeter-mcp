@@ -520,6 +520,30 @@ describe('OAuth tokens', () => {
     expect((await refresh(rotated.body.refresh_token)).status).toBe(200);
   });
 
+  it('keeps clients and tokens issued before an upgrade working', async () => {
+    // Sealed by the release on MCP SDK v1, with a fixed test key.
+    const issued = {
+      client:
+        'AXmLoFm34GquqvwuhnQ7i_JRa7-ribrwkwdi8JI4mLUPGXEqDLbUbeHb8bHClfTwDCayp4wgfig7D0Dh-mJpLZmczfB1fs8hvxzn7YQW-HrWdWzaLrh_s9S2F-OVl5YXpx_6bP2p4eFnY-l-',
+      access:
+        'AYiFADnl3bcPc5y8Bermk088QLIFYB2uxo3xQDTBoe11j9J0FYsMFgAySFQ4KJJnDNJYFyoysBF0Gz43TY4lcT6W8Htg_xTJzJA2R1CDQ6FkfQBqrQIet2KLafWqDmvWoGFNjAZFZRS8F8AASkNXEweyQ8sDKfSgTUs0oSthAsJ8wH4nFYVlcjb6E4j_YNGW26e5iDo6v3uGitzZeJfB5AVa',
+      refresh:
+        'AakBTIZP_kptOnwKVAP5R2Hj37th2EECtdZpjhln2Yyt4zwHYlmaExFQ1VEk-fshN3bG0k3h-F_Vh5NMCmLl4uNSnAM7U8k8oOiv-d8Onx3fW5lv0XQ6x3BZ-B3qva72nOTkDgyww0n2IwWf_752k8i365QogpMDxT8WD2-IuVf90wCF1qlwC0qX6IlD1GyiG43GGhqDrcq2CMNkcyJQoXu3IV09ZQWH8-y7cohxtNismQ',
+    };
+    const { app } = setup({ OAUTH_TOKEN_KEY: Buffer.alloc(32, 7).toString('base64') });
+    expect((await callWhoami(app, `Bearer ${issued.access}`)).status).toBe(200);
+    const page = await request(app)
+      .get('/authorize')
+      .query(authorizeQuery(issued.client, pkce().challenge));
+    expect(page.status).toBe(200);
+    const refreshed = await request(app).post('/token').type('form').send({
+      grant_type: 'refresh_token',
+      client_id: issued.client,
+      refresh_token: issued.refresh,
+    });
+    expect(refreshed.status).toBe(200);
+  });
+
   it('ends the sign-in when the source no longer accepts the password', async () => {
     const { app, verifier } = setup();
     const { client, res } = await tokens(app);

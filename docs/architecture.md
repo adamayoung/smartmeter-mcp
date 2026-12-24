@@ -40,7 +40,9 @@ strings, so it's hard to log by accident.
 
 ### OAuth without a database
 
-The OAuth 2.1 server (`src/oauth/`) uses the SDK's `mcpAuthRouter` for discovery, dynamic client
+The OAuth 2.1 server (`src/oauth/`) uses `mcpAuthRouter` (from
+`@modelcontextprotocol/server-legacy/auth`, a frozen copy: SDK v2 has no authorization server of
+its own) for discovery, dynamic client
 registration, `/authorize` and `/token`, with `EnergyOAuthProvider` behind it. Nothing is stored:
 
 - **Client ids** are sealed envelopes holding the client's registration (redirect URIs, name).

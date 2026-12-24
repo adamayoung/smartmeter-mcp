@@ -2,7 +2,7 @@
 
 Read-only MCP server for UK smart meter data (electricity and gas consumption and cost, tariffs,
 meter reads), served over the MCP Streamable HTTP transport. TypeScript, ESM, Node >= 22, official
-`@modelcontextprotocol/sdk`, Express 5, zod 4, vitest. Data comes from an energy **source** behind
+MCP TypeScript SDK v2 (`@modelcontextprotocol/server`, `node`, `express`), Express 5, zod 4, vitest. Data comes from an energy **source** behind
 the `EnergyProvider` interface; v1 has one source, Glowmarkt (the Bright app).
 
 | Doc                                            | What's in it                                             |
@@ -107,6 +107,7 @@ src/oauth/                   sealer.ts, provider.ts (EnergyOAuthProvider), route
                              mcpAuthRouter + GET/POST /login), loginPage.ts (source picker and
                              per-source form), verify.ts (provider sign-in check), replay.ts
 src/mcp/context.ts           ToolContext { credentials, provider, logger, reportAuthFailure, client }
+src/mcp/sdkLogger.ts         sends the SDK's own diagnostics to our logger, not the console
 src/mcp/server.ts            createMcpServer + SERVER_INSTRUCTIONS; wraps registerTool so every call
                              is rate limited and audited
 src/audit/audit.ts           audit lines: one per tool call, one per sign-in event
@@ -126,7 +127,7 @@ test/                        mirrors src; test/providers/fakeGlowmarkt.ts fakes 
 ## How tools are built
 
 - A tool module registers tools in `register(server, context)` with a generic snake_case name, a
-  `title`, a `description`, a raw zod `inputSchema` (`.describe()` every field, bound sizes) and
+  `title`, a `description`, a `z.object` `inputSchema` (`.describe()` every field, bound sizes) and
   `annotations: READ_ONLY`. List it in `src/tools/index.ts`.
 - Wrap the body in `runTool(context, name, async () => ...)` and return `jsonResult(data, details)`;
   `details` are audit facts (counts, interval, range length in days, fuel). Never meter or
@@ -168,6 +169,11 @@ more than one source. No tool changes.
   `import type` for type-only imports and `.js` extensions on relative imports (NodeNext).
 - `strict` + `noUncheckedIndexedAccess`: handle `undefined` from indexing instead of using `!`.
 - Private class state uses `#fields`. Short doc comments explain why, not what.
+- The `@modelcontextprotocol/*` packages are pinned exactly and bumped together: each pins one
+  version of `@modelcontextprotocol/core`. `/authorize`, `/token` and `/register` come from
+  `server-legacy/auth`, the SDK's frozen copy of its v1 authorization server. It only recognises
+  its own error classes: throw `InvalidGrantError` and friends from there, never v2's `OAuthError`
+  (it would answer 500, and clients would stop asking the user to sign in again).
 - TypeScript is pinned to `~6.0` because typescript-eslint doesn't support 7 yet. Don't bump it.
 - Public repo: no personal data. Use placeholders such as `mcp.example.com` and
   `user@example.com`.

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { ToolModule } from './types.js';
 import { jsonResult, READ_ONLY, runTool } from './result.js';
 
@@ -13,7 +14,7 @@ export const meterTools: ToolModule = {
           'List the electricity and gas meters on the account. Each has a meterId for the other ' +
           'tools, its fuel, units (energy in kWh, cost in pence), which metrics have data and ' +
           'what else it supports. Call this first.',
-        inputSchema: {},
+        inputSchema: z.object({}),
         annotations: READ_ONLY,
       },
       () =>

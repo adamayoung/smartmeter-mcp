@@ -1,8 +1,8 @@
-import { metadataHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/metadata.js';
 import {
   createOAuthMetadata,
   mcpAuthRouter,
-} from '@modelcontextprotocol/sdk/server/auth/router.js';
+  metadataHandler,
+} from '@modelcontextprotocol/server-legacy/auth';
 import express, { type Request, type RequestHandler, type Response, Router } from 'express';
 import { z } from 'zod';
 import { auditAuth } from '../audit/audit.js';

@@ -15,9 +15,9 @@ export const meterReadTools: ToolModule = {
           'Cumulative register readings (the number on the meter display, in kWh), newest ' +
           'first, for checking a bill or giving a supplier a reading. Not every meter supports ' +
           'this; if not, the result says so and get_readings still gives consumption.',
-        inputSchema: {
+        inputSchema: z.object({
           meterId: z.string().min(1).max(200).describe('A meterId from list_meters.'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (args) =>
