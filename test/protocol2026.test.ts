@@ -8,6 +8,7 @@ import { glowmarktFactory } from '../src/providers/glowmarkt/provider.js';
 import { GlowmarktSessions } from '../src/providers/glowmarkt/sessions.js';
 import { ProviderRegistry } from '../src/providers/registry.js';
 import { ProviderError, type ProviderFactory } from '../src/providers/types.js';
+import type { ToolModule } from '../src/tools/types.js';
 import { createLogger } from '../src/util/logger.js';
 import { ELEC, fakeGlowmarkt, PASSWORD, USERNAME } from './providers/fakeGlowmarkt.js';
 
@@ -21,7 +22,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function setup(env: NodeJS.ProcessEnv = {}, factory?: ProviderFactory) {
+function setup(
+  env: NodeJS.ProcessEnv = {},
+  factory?: ProviderFactory,
+  toolModules?: readonly ToolModule[],
+) {
   const lines: string[] = [];
   const app = createApp(loadConfig({ AUTH_FAILURE_LIMIT: '3', ...env }), {
     logger: createLogger({ level: 'debug', sink: (line) => lines.push(line) }),
@@ -30,6 +35,7 @@ function setup(env: NodeJS.ProcessEnv = {}, factory?: ProviderFactory) {
     ]),
     fetch: fakeGlowmarkt().fetch,
     verifier: () => Promise.resolve('ok'),
+    toolModules,
   });
   return { app, lines };
 }
@@ -205,6 +211,20 @@ describe('protocol revision 2026-07-28', () => {
     expect(res.status).toBe(400);
     expect(lines.join('\n')).toContain('mcp request refused');
     expect(lines.join('\n')).not.toContain('secret-looking-value');
+  });
+
+  it('logs our own failures as errors, with the reason', async () => {
+    const broken: ToolModule = {
+      name: 'broken',
+      register: () => {
+        throw new Error('two tools share a name');
+      },
+    };
+    const { app, lines } = setup({}, undefined, [broken]);
+    expect((await post(app, 'tools/list')).status).toBe(500);
+    const errors = lines.filter((line) => line.includes('"level":"error"')).join('\n');
+    expect(errors).toContain('two tools share a name');
+    expect(errors).toContain('mcp request failed');
   });
 
   it('never logs the password, username or Authorization header', async () => {

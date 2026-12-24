@@ -92,6 +92,9 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
   );
   router.use('/authorize', withIssuer(issuer.href));
   router.use('/token', basicClientAuth);
+  // The SDK's handlers refuse compressed bodies. Parse them first, as basicClientAuth does.
+  router.use('/register', express.json());
+  router.use('/authorize', express.urlencoded({ extended: false }));
   const loginDeps: LoginDeps = {
     provider,
     registry,

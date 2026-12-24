@@ -22,7 +22,7 @@ import { ProviderRegistry } from '../providers/registry.js';
 import { defaultToolModules, type ToolModule } from '../tools/index.js';
 import type { Logger } from '../util/logger.js';
 import { SERVER_VERSION } from '../version.js';
-import { serveMcp } from './serveMcp.js';
+import { errorKind, MalformedRequestError, serveMcp } from './serveMcp.js';
 
 export interface AppDependencies {
   logger: Logger;
@@ -162,11 +162,23 @@ export function createApp(config: Config, deps: AppDependencies): Express {
         client,
       };
 
-      const createServer = () => createMcpServer(context, toolModules, { limiter: callLimiter });
+      const createServer = () => {
+        try {
+          return createMcpServer(context, toolModules, { limiter: callLimiter });
+        } catch (error) {
+          // Our own code failed, so the message is safe to log. The SDK's errors below aren't.
+          requestLogger.error('could not build the mcp server', { error });
+          throw error;
+        }
+      };
       try {
         await serveMcp(req, res, createServer, requestLogger);
       } catch (error) {
-        requestLogger.error('mcp request failed', { error });
+        if (error instanceof MalformedRequestError) {
+          sendJsonRpcError(res, error.status, -32600, 'Bad Request');
+          return;
+        }
+        requestLogger.error('mcp request failed', errorKind(error));
         if (!res.headersSent) sendJsonRpcError(res, 500, -32603, 'Internal server error');
       }
     },
@@ -186,6 +198,11 @@ export function createApp(config: Config, deps: AppDependencies): Express {
     const status = httpStatusOf(error);
     if (status === 400 || status === 413) {
       sendJsonRpcError(res, status, -32700, status === 413 ? 'Request too large' : 'Parse error');
+      return;
+    }
+    if (status === 415) {
+      // An encoding or charset we can't read. The error quotes the header, so don't log it.
+      sendJsonRpcError(res, status, -32000, 'Unsupported Media Type');
       return;
     }
     logger.error('unhandled error', { error });

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
@@ -205,6 +206,18 @@ describe('OAuth client registration', () => {
     expect(res.body.token_endpoint_auth_method).toBe('none');
     const loopback = await register(app, ['http://127.0.0.1/callback']);
     expect(loopback.status).toBe(201);
+  });
+
+  it('accepts a compressed registration', async () => {
+    const { app } = setup();
+    const body = JSON.stringify({ redirect_uris: [CLAUDE], token_endpoint_auth_method: 'none' });
+    const req = request(app)
+      .post('/register')
+      .set('Content-Type', 'application/json')
+      .set('Content-Encoding', 'gzip');
+    req.write(gzipSync(body));
+    const res = await req;
+    expect(res.status).toBe(201);
   });
 
   it('refuses any other redirect URI', async () => {
