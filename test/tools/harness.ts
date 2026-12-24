@@ -1,5 +1,4 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { vi } from 'vitest';
 import { SourceCredentials } from '../../src/auth/credentials.js';
 import type { ToolContext } from '../../src/mcp/context.js';

@@ -71,9 +71,15 @@ describe.each(['get_data_status', 'get_tariff', 'get_meter_reads'])('%s input', 
 });
 
 describe('tool registration', () => {
-  it("refuses the SDK's older tool(), which would skip limits and audit", async () => {
+  it('leaves registerTool as the only way in, so no tool can skip limits and audit', async () => {
     const { server } = await connect();
-    expect(() => server.tool('sneaky', () => ({ content: [] }))).toThrow(/registerTool/);
+    // SDK v1 also had `tool()`. If it ever comes back, `createMcpServer` must wrap it too.
+    expect('tool' in server).toBe(false);
+  });
+
+  it("doesn't offer change notifications, since the tools never change", async () => {
+    const { client } = await connect();
+    expect(client.getServerCapabilities()?.tools).toEqual({ listChanged: false });
   });
 });
 

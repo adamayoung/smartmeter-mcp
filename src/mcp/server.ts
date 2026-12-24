@@ -1,10 +1,11 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { annotationOf, auditToolCall } from '../audit/audit.js';
 import { callRefusalMessage, type ToolCallLimiter } from '../auth/callLimiter.js';
 import { errorResult } from '../tools/result.js';
 import { defaultToolModules, type ToolModule } from '../tools/index.js';
 import { SERVER_NAME, SERVER_VERSION } from '../version.js';
 import type { ToolContext } from './context.js';
+import { sdkLogger } from './sdkLogger.js';
 
 export const SERVER_INSTRUCTIONS =
   "Read-only access to the caller's UK smart meter data: electricity and gas consumption and " +
@@ -25,7 +26,12 @@ export function createMcpServer(
 ): McpServer {
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
-    { instructions: SERVER_INSTRUCTIONS },
+    {
+      instructions: SERVER_INSTRUCTIONS,
+      // The tools never change while the server runs, so don't offer change notifications.
+      capabilities: { tools: { listChanged: false } },
+      logger: sdkLogger(context.logger),
+    },
   );
   wrapToolCalls(server, context, options.limiter);
   for (const module of modules) {
@@ -35,7 +41,7 @@ export function createMcpServer(
 }
 
 /**
- * Wrap `registerTool` (and refuse the older `tool()`) so every tool is counted against the caller's
+ * Wrap `registerTool` so every tool is counted against the caller's
  * limits before its handler runs and writes one audit line when it finishes. Arguments are
  * validated before this runs, so malformed calls are neither counted nor audited.
  */
@@ -68,11 +74,6 @@ function wrapToolCalls(server: McpServer, context: ToolContext, limiter?: ToolCa
     return register(name, config as never, guarded as never);
   };
   server.registerTool = wrapped as typeof server.registerTool;
-  // The older `tool()` registers without going through `registerTool`, so it would skip the
-  // limits and the audit line. Refuse it rather than let a module use it by mistake.
-  server.tool = () => {
-    throw new Error('Register tools with registerTool, so calls are rate limited and audited');
-  };
 
   const audit = (tool: string, started: number, result: unknown, forced?: 'internal') => {
     const { errorClass, details } = annotationOf(result);

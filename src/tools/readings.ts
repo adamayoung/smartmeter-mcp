@@ -28,7 +28,7 @@ export const readingTools: ToolModule = {
           'data yet or only part of it, so a value with missingIntervals is a partial sum: smart meter data usually lags by a day or more (gas often longer), so ' +
           'treat missing data as "not arrived", not zero. Cost excludes the standing charge. ' +
           'At most 1000 points and about 2 years per call.',
-        inputSchema: {
+        inputSchema: z.object({
           meterId,
           from: z
             .string()
@@ -58,7 +58,7 @@ export const readingTools: ToolModule = {
             .max(64)
             .default(DEFAULT_TIME_ZONE)
             .describe('IANA time zone for bucket boundaries and times. Defaults to Europe/London.'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (args) =>
@@ -111,7 +111,7 @@ export const readingTools: ToolModule = {
           'reading is (lagHours). Smart meter data normally arrives hours to a day or more late, ' +
           'gas often later than electricity; use this to tell "no usage" from "not arrived ' +
           'yet". Leave out meterId for every meter.',
-        inputSchema: { meterId: meterId.optional() },
+        inputSchema: z.object({ meterId: meterId.optional() }),
         annotations: READ_ONLY,
       },
       (args) =>

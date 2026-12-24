@@ -28,7 +28,10 @@ const probeTools: ToolModule = {
     );
     server.registerTool(
       'reject',
-      { description: 'Simulate the source rejecting the password', inputSchema: { n: z.number() } },
+      {
+        description: 'Simulate the source rejecting the password',
+        inputSchema: z.object({ n: z.number() }),
+      },
       () => {
         context.reportAuthFailure();
         return {
@@ -396,6 +399,61 @@ describe('HTTP app', () => {
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe(-32700);
   });
+
+  it('answers 2025 clients with plain JSON, not an event stream', async () => {
+    const { app } = setup();
+    const res = await request(app)
+      .post('/mcp')
+      .set(MCP_HEADERS)
+      .set('Authorization', AUTH)
+      .send(initialize);
+    expect(res.headers['content-type']).toMatch(/^application\/json/);
+    expect(res.body.result.protocolVersion).toBe('2025-06-18');
+  });
+
+  it('refuses a body that is not JSON or is over 1 MB', async () => {
+    const { app } = setup();
+    const post = (type: string, body: string) =>
+      request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', AUTH)
+        .set('Content-Type', type)
+        .send(body);
+    expect((await post('text/plain', JSON.stringify(initialize))).status).toBe(415);
+    const big = JSON.stringify({ ...initialize, padding: 'x'.repeat(1_100_000) });
+    expect((await post('application/json', big)).status).toBe(413);
+  });
+
+  it("sends the SDK's own messages to the logger, never the console", async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+    try {
+      const lines: string[] = [];
+      const app = createApp(loadConfig({}), {
+        logger: createLogger({ level: 'debug', sink: (line) => lines.push(line) }),
+        // The SDK warns about a tool name with a space in it.
+        toolModules: [
+          {
+            name: 'odd',
+            register: (server) => server.registerTool('odd name', {}, () => jsonResult({})),
+          },
+        ],
+        verifier: acceptAll,
+      });
+      await request(app)
+        .post('/mcp')
+        .set(MCP_HEADERS)
+        .set('Authorization', AUTH)
+        .send(rpc('tools/list'));
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+      expect(lines.join('\n')).toContain('odd name');
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   it('takes the source from X-Energy-Source and refuses unknown sources', async () => {
     const { app } = setup();
     const call = (source: string) =>

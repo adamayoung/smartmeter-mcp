@@ -1,4 +1,4 @@
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult } from '@modelcontextprotocol/server';
 import type { Logger } from '../util/logger.js';
 
 /** Who made a call: the auth scheme and, for OAuth, which registered client. */

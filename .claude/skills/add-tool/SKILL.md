@@ -44,9 +44,9 @@ server.registerTool(
   {
     title: 'Get example',
     description: 'What it returns, units, and when to call it.',
-    inputSchema: {
+    inputSchema: z.object({
       meterId: z.string().min(1).max(200).describe('A meterId from list_meters.'),
-    },
+    }),
     annotations: READ_ONLY,
   },
   ({ meterId }) =>

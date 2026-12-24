@@ -15,13 +15,13 @@ export const tariffTools: ToolModule = {
           '(pence per day) and type (flat, time_of_use with time windows, block, or dynamic ' +
           'with only a code). Set history to true for past tariffs too, newest first. Pass the ' +
           'notes on to the user: units are assumed and the tariff may be out of date.',
-        inputSchema: {
+        inputSchema: z.object({
           meterId: z.string().min(1).max(200).describe('A meterId from list_meters.'),
           history: z
             .boolean()
             .default(false)
             .describe('true for every recorded tariff, not just the current one.'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (args) =>
